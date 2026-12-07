@@ -1,0 +1,10 @@
+# 二进制资源不做行尾转换；其余交给 Git 默认处理，避免整仓 renormalize
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ttf binary
+*.otf binary
+*.jar binary
+*.jks binary
+*.keystore binary

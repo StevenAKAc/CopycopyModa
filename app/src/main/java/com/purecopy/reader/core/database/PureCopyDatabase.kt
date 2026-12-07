@@ -6,14 +6,16 @@ import androidx.room.RoomDatabase
 @Database(
     entities = [
         BookshelfEntity::class,
+        BookshelfFolderEntity::class,
         ReadingHistoryEntity::class,
         DownloadTaskEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class PureCopyDatabase : RoomDatabase() {
     abstract fun bookshelfDao(): BookshelfDao
+    abstract fun bookshelfFolderDao(): BookshelfFolderDao
     abstract fun readingHistoryDao(): ReadingHistoryDao
     abstract fun downloadTaskDao(): DownloadTaskDao
 }

@@ -110,7 +110,7 @@ class BackupViewModel @Inject constructor(
                     _uiState.update {
                         it.copy(
                             busy = false,
-                            message = "已恢复 ${summary.bookshelfMerged} 条书架记录和 ${summary.historyMerged} 条历史",
+                            message = "已恢复 ${summary.bookshelfMerged} 条书架记录、${summary.foldersMerged} 个文件夹和 ${summary.historyMerged} 条历史",
                         )
                     }
                 }
@@ -160,7 +160,7 @@ class BackupViewModel @Inject constructor(
                     _uiState.update {
                         it.copy(
                             busy = false,
-                            message = "云端同步成功：合并 ${summary.bookshelfMerged} 条书架与 ${summary.historyMerged} 条历史",
+                            message = "云端同步成功：合并 ${summary.bookshelfMerged} 条书架、${summary.foldersMerged} 个文件夹与 ${summary.historyMerged} 条历史",
                         )
                     }
                 }

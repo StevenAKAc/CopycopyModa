@@ -3,6 +3,7 @@ package com.purecopy.reader.feature.category
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -16,8 +17,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,11 +51,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Search
 
 data class CategoryUiState(
     val contentType: ContentType = ContentType.MANGA,
     val options: FilterOptions = FilterOptions(),
-    val selectedTheme: String = "",
+    /** Issue #10: multiple themes are combined with AND (intersection). */
+    val selectedThemes: Set<String> = emptySet(),
     val selectedTop: String = "",
     val selectedOrdering: String = "-popular",
     val items: List<WorkSummary> = emptyList(),
@@ -60,6 +68,8 @@ data class CategoryUiState(
     val isLoadingMore: Boolean = false,
     val hasMore: Boolean = true,
     val error: String? = null,
+    /** How many works per tag have been scanned for the multi-tag intersection. */
+    val scannedDepth: Int = 0,
 )
 
 @HiltViewModel
@@ -71,6 +81,16 @@ class CategoryViewModel @Inject constructor(
     val uiState: StateFlow<CategoryUiState> = _uiState.asStateFlow()
     private val optionsCache = mutableMapOf<ContentType, FilterOptions>()
 
+    /**
+     * Multi-tag AND (issue #10) is composed locally, because the v3 API only accepts one
+     * theme per request. Each selected theme is paged on its own; the visible list is the
+     * intersection of everything scanned so far, ordered by the first selected theme.
+     */
+    private val tagItems = mutableMapOf<String, List<WorkSummary>>()
+    private val tagSeen = mutableMapOf<String, MutableSet<String>>()
+    private val tagOffset = mutableMapOf<String, Int>()
+    private val tagHasMore = mutableMapOf<String, Boolean>()
+
     init {
         selectType(ContentType.MANGA)
     }
@@ -79,7 +99,7 @@ class CategoryViewModel @Inject constructor(
         _uiState.update {
             it.copy(
                 contentType = type,
-                selectedTheme = "",
+                selectedThemes = emptySet(),
                 selectedTop = "",
                 selectedOrdering = "-popular",
                 items = emptyList(),
@@ -96,9 +116,25 @@ class CategoryViewModel @Inject constructor(
         }
     }
 
-    fun selectTheme(pathWord: String) {
-        if (_uiState.value.selectedTheme == pathWord) return
-        _uiState.update { it.copy(selectedTheme = pathWord) }
+    /**
+     * Tapping "全部" (empty pathWord) clears the selection; tapping any other tag
+     * toggles it in/out of the AND set.
+     */
+    fun toggleTheme(pathWord: String) {
+        val current = _uiState.value.selectedThemes
+        val next = when {
+            pathWord.isBlank() -> emptySet()
+            pathWord in current -> current - pathWord
+            else -> current + pathWord
+        }
+        if (next == current) return
+        _uiState.update { it.copy(selectedThemes = next) }
+        loadPage(reset = true)
+    }
+
+    fun clearThemes() {
+        if (_uiState.value.selectedThemes.isEmpty()) return
+        _uiState.update { it.copy(selectedThemes = emptySet()) }
         loadPage(reset = true)
     }
 
@@ -123,26 +159,28 @@ class CategoryViewModel @Inject constructor(
     fun retry() = loadPage(reset = _uiState.value.items.isEmpty())
 
     private fun loadPage(reset: Boolean) {
-        val s = _uiState.value
-        val offset = if (reset) 0 else s.items.size
+        val snapshot = _uiState.value
+        val themes = snapshot.selectedThemes.toList()
+        if (themes.size > 1) {
+            loadIntersection(snapshot, themes, reset)
+            return
+        }
+
+        val offset = if (reset) 0 else snapshot.items.size
         viewModelScope.launch {
             _uiState.update {
-                it.copy(
-                    isLoading = reset,
-                    isLoadingMore = !reset,
-                    error = null,
-                )
+                it.copy(isLoading = reset, isLoadingMore = !reset, error = null)
             }
             runCatching {
                 source.filterWorks(
-                    type = s.contentType,
+                    type = snapshot.contentType,
                     filter = FilterParams(
-                        theme = s.selectedTheme,
-                        top = s.selectedTop,
-                        ordering = s.selectedOrdering,
+                        themes = themes,
+                        top = snapshot.selectedTop,
+                        ordering = snapshot.selectedOrdering,
                     ),
                     offset = offset,
-                    limit = 21,
+                    limit = PAGE_SIZE,
                 )
             }.onSuccess { paged ->
                 _uiState.update { cur ->
@@ -166,11 +204,111 @@ class CategoryViewModel @Inject constructor(
             }
         }
     }
+
+    private fun loadIntersection(
+        snapshot: CategoryUiState,
+        themes: List<String>,
+        reset: Boolean,
+    ) {
+        if (reset) {
+            tagItems.clear()
+            tagSeen.clear()
+            tagOffset.clear()
+            tagHasMore.clear()
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoading = reset,
+                    isLoadingMore = !reset,
+                    error = null,
+                    scannedDepth = if (reset) 0 else it.scannedDepth,
+                )
+            }
+
+            var result: List<WorkSummary> = if (reset) emptyList() else snapshot.items
+            var rounds = 0
+            runCatching {
+                while (rounds < MAX_SCAN_ROUNDS) {
+                    rounds++
+                    var fetchedAnything = false
+                    for (tag in themes) {
+                        if (tagHasMore[tag] == false) continue
+                        val offset = tagOffset[tag] ?: 0
+                        val paged = source.filterWorks(
+                            type = snapshot.contentType,
+                            filter = FilterParams(
+                                themes = listOf(tag),
+                                top = snapshot.selectedTop,
+                                ordering = snapshot.selectedOrdering,
+                            ),
+                            offset = offset,
+                            limit = PAGE_SIZE,
+                        )
+                        val seen = tagSeen.getOrPut(tag) { mutableSetOf() }
+                        val fresh = paged.items.filter { seen.add(it.pathWord) }
+                        tagItems[tag] = (tagItems[tag] ?: emptyList()) + fresh
+                        tagOffset[tag] = offset + paged.items.size
+                        tagHasMore[tag] = paged.hasMore
+                        fetchedAnything = true
+                    }
+                    if (!fetchedAnything) break
+
+                    val intersection = intersect(themes)
+                    val known = result.mapTo(mutableSetOf()) { it.pathWord }
+                    val additions = intersection.filter { known.add(it.pathWord) }
+                    if (additions.isNotEmpty()) {
+                        result = result + additions
+                        break
+                    }
+                    if (tagHasMore.values.none { it }) break
+                }
+                result to (tagHasMore.values.any { it } to (tagOffset.values.minOrNull() ?: 0))
+            }.onSuccess { (merged, extra) ->
+                val (more, depth) = extra
+                _uiState.update {
+                    it.copy(
+                        items = merged,
+                        hasMore = more,
+                        scannedDepth = depth,
+                        isLoading = false,
+                        isLoadingMore = false,
+                        error = null,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        isLoadingMore = false,
+                        error = err.localizedMessage ?: "加载标签交集失败",
+                    )
+                }
+            }
+        }
+    }
+
+    /** Order follows the first selected tag, which keeps the list stable across rounds. */
+    private fun intersect(themes: List<String>): List<WorkSummary> {
+        val primary = tagItems[themes.first()] ?: return emptyList()
+        if (themes.size == 1) return primary
+        val others = themes.drop(1).map { tag ->
+            (tagItems[tag] ?: emptyList()).mapTo(mutableSetOf()) { it.pathWord }
+        }
+        return primary.filter { work -> others.all { work.pathWord in it } }
+    }
+
+    private companion object {
+        const val PAGE_SIZE = 21
+        /** Safety bound: at most this many page-rounds per user scroll. */
+        const val MAX_SCAN_ROUNDS = 6
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CategoryScreen(
+    onOpenSearch: (ContentType) -> Unit,
     onOpenDetail: (ContentType, String) -> Unit,
     viewModel: CategoryViewModel = hiltViewModel(),
 ) {
@@ -198,6 +336,11 @@ fun CategoryScreen(
                         onSelect = viewModel::selectType,
                     )
                 },
+                actions = {
+                    IconButton(onClick = { onOpenSearch(state.contentType) }) {
+                        Icon(Icons.Rounded.Search, contentDescription = "网络搜索")
+                    }
+                },
             )
         },
     ) { innerPadding ->
@@ -212,11 +355,32 @@ fun CategoryScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(state.options.themes, key = { "theme_${it.pathWord}_${it.name}" }) { tag ->
+                        val isAll = tag.pathWord.isBlank()
                         FilterChip(
-                            selected = state.selectedTheme == tag.pathWord,
-                            onClick = { viewModel.selectTheme(tag.pathWord) },
+                            selected = if (isAll) state.selectedThemes.isEmpty() else tag.pathWord in state.selectedThemes,
+                            onClick = { viewModel.toggleTheme(tag.pathWord) },
                             label = { Text(tag.name) },
                         )
+                    }
+                }
+                if (state.selectedThemes.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (state.selectedThemes.size > 1) {
+                                "已选 ${state.selectedThemes.size} 个标签 · 交集（同时满足），逐页合并中"
+                            } else {
+                                "已选 1 个标签"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = viewModel::clearThemes) { Text("清除") }
                     }
                 }
             }
@@ -248,7 +412,16 @@ fun CategoryScreen(
                 state.error != null && state.items.isEmpty() -> {
                     ErrorRetryView(message = state.error!!, onRetry = viewModel::retry)
                 }
-                state.items.isEmpty() -> EmptyStateView("该分类下暂无作品")
+                state.items.isEmpty() && !state.isLoadingMore -> {
+                    if (state.selectedThemes.size > 1) {
+                        EmptyStateView(
+                            title = "没有同时满足所选标签的作品",
+                            subtitle = "已扫描各标签的热门作品，可以去掉一个标签再试",
+                        )
+                    } else {
+                        EmptyStateView("该分类下暂无作品")
+                    }
+                }
                 else -> {
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(minSize = 94.dp),
@@ -273,6 +446,27 @@ fun CategoryScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
                                     CircularProgressIndicator()
+                                }
+                            }
+                        } else if (state.hasMore && state.selectedThemes.size > 1) {
+                            // Intersection pages are merged locally, so expose an explicit
+                            // "scan deeper" action instead of relying on scroll alone.
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(
+                                        text = "已扫描每个标签前 ${state.scannedDepth} 部作品，" +
+                                            "交集按所选标签的排名顺序合并",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    TextButton(onClick = viewModel::loadMore) {
+                                        Text("继续扫描更多交集")
+                                    }
                                 }
                             }
                         }

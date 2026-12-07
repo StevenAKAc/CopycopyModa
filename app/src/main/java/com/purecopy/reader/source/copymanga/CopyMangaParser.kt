@@ -100,12 +100,14 @@ object CopyMangaParser {
             .map { cv(it, t2s) }
         val statusObj = obj.obj("status")
         val lastObj = obj.obj("last_chapter")
+        val summaryCover = obj.str("cover")
+        CoverMemo.put(pathWord, summaryCover)
         return WorkSummary(
             contentType = ContentType.MANGA,
             pathWord = pathWord,
             uuid = obj.str("uuid"),
             title = cv(obj.str("name"), t2s),
-            cover = obj.str("cover"),
+            cover = summaryCover,
             brief = cv(obj.str("brief"), t2s),
             authors = authors,
             popular = obj.int("popular"),
@@ -212,7 +214,8 @@ object CopyMangaParser {
             uuid = comic.str("uuid"),
             title = cv(comic.str("name"), t2s),
             alias = cv(comic.str("alias"), t2s),
-            cover = comic.str("cover"),
+            // 详情接口偶尔不返回 cover，退回列表解析时记录的封面
+            cover = comic.str("cover").ifBlank { CoverMemo.get(comic.str("path_word")) },
             brief = cv(comic.str("brief"), t2s),
             authors = comic.arr("author").mapNotNull {
                 val o = it.asObj() ?: return@mapNotNull null

@@ -1,6 +1,16 @@
 package com.purecopy.reader.feature.download
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -9,69 +19,426 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.Card
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.purecopy.reader.core.database.DownloadTaskEntity
+import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.ui.components.EmptyStateView
 import com.purecopy.reader.domain.model.ContentType
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
 import javax.inject.Inject
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.KeyboardType
+import kotlinx.coroutines.flow.combine
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.ArrowDownward
+
+/**
+ * Level-1 grouping of the download history (issue #1): one entry per work, with the
+ * chapters nested underneath it instead of one flat list of hundreds of rows.
+ */
+@Immutable
+data class DownloadWorkGroup(
+    val key: String,
+    val title: String,
+    val contentLabel: String,
+    val contentType: ContentType,
+    val pathWord: String,
+    val tasks: List<DownloadTaskEntity>,
+    val completedCount: Int,
+    val failedCount: Int,
+    val sizeBytes: Long,
+    val latestAt: Long,
+)
+
+enum class DownloadSort(val label: String, val naturalAscending: Boolean = false) {
+    RECENT("最近更新"),
+    NAME("名称", naturalAscending = true),
+    SIZE("占用空间"),
+    CHAPTERS("章节数"),
+}
+
+data class ExportDefaults(
+    val useDefault: Boolean = false,
+    val treeUri: String = "",
+    val label: String = "",
+) {
+    val hasDefault: Boolean get() = treeUri.isNotBlank()
+}
+
+data class ExportUiState(
+    val group: DownloadWorkGroup? = null,
+    val isExporting: Boolean = false,
+    val pendingFiles: List<ExportOutput> = emptyList(),
+    val pendingFormat: ExportFormat? = null,
+)
 
 @HiltViewModel
 class DownloadViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val downloadManager: DownloadManager,
+    private val exportManager: ExportManager,
+    private val prefs: AppPreferencesRepository,
 ) : ViewModel() {
 
-    val tasks: StateFlow<List<DownloadTaskEntity>> = downloadManager.observeAll()
+    private val rawTasks: StateFlow<List<DownloadTaskEntity>> = downloadManager.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Grouped once per Room emission instead of on every recomposition. */
+    val groups: StateFlow<List<DownloadWorkGroup>> = rawTasks
+        .map { tasks -> withContext(Dispatchers.IO) { groupTasks(tasks) } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    // 本地搜索 / 类型筛选 / 排序（只作用于已下载内容，与网络搜索完全分开）
+    private val _query = MutableStateFlow("")
+    val query: StateFlow<String> = _query.asStateFlow()
+    private val _typeFilter = MutableStateFlow<ContentType?>(null)
+    val typeFilter: StateFlow<ContentType?> = _typeFilter.asStateFlow()
+    private val _sort = MutableStateFlow(DownloadSort.RECENT)
+    val sort: StateFlow<DownloadSort> = _sort.asStateFlow()
+    private val _ascending = MutableStateFlow(DownloadSort.RECENT.naturalAscending)
+    val ascending: StateFlow<Boolean> = _ascending.asStateFlow()
+
+    val visibleGroups: StateFlow<List<DownloadWorkGroup>> =
+        combine(groups, _query, _typeFilter, _sort, _ascending) { grouped, query, type, sort, asc ->
+            // 分组已按 Room 每次发射只做一次，这里只做筛选与排序
+            withContext(Dispatchers.IO) {
+                DownloadListQuery.filterAndSort(grouped, query, type, sort, asc)
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun updateQuery(value: String) {
+        _query.value = value
+    }
+
+    fun updateTypeFilter(type: ContentType?) {
+        _typeFilter.value = type
+    }
+
+    fun updateSort(sort: DownloadSort) {
+        _sort.value = sort
+        // 切换排序规则时回到该规则的自然方向（如「名称」默认正序）
+        _ascending.value = sort.naturalAscending
+    }
+
+    fun toggleAscending() {
+        _ascending.value = !_ascending.value
+    }
+
+    private val _storageBytes = MutableStateFlow(0L)
+    val storageBytes: StateFlow<Long> = _storageBytes.asStateFlow()
+
+    private val _busy = MutableStateFlow(false)
+    val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    private val _exportDefaults = MutableStateFlow(ExportDefaults())
+    val exportDefaults: StateFlow<ExportDefaults> = _exportDefaults.asStateFlow()
+
+    init {
+        viewModelScope.launch { refreshExportDefaults() }
+    }
+
+    private suspend fun refreshExportDefaults() {
+        val settings = prefs.current()
+        val uri = settings.exportDefaultDirUri
+        val label = if (uri.isBlank()) "" else resolveTreeLabel(Uri.parse(uri))
+        _exportDefaults.value = ExportDefaults(settings.exportUseDefaultDir, uri, label)
+    }
+
+    private fun resolveTreeLabel(treeUri: Uri): String = runCatching {
+        val docUri = DocumentsContract.buildDocumentUriUsingTree(
+            treeUri,
+            DocumentsContract.getTreeDocumentId(treeUri),
+        )
+        context.contentResolver.query(
+            docUri,
+            arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null, null, null,
+        )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+    }.getOrNull().orEmpty().ifBlank { "已选文件夹" }
+
+    fun setExportDefaultDir(treeUri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            prefs.updateExportDefaultDir(useDefault = true, treeUri = treeUri.toString())
+            refreshExportDefaults()
+            _message.value = "已设为默认导出文件夹"
+        }
+    }
+
+    fun setUseDefaultDir(use: Boolean) {
+        val current = _exportDefaults.value
+        if (use && !current.hasDefault) return
+        viewModelScope.launch {
+            prefs.updateExportDefaultDir(use, current.treeUri)
+            refreshExportDefaults()
+        }
+    }
+
+    fun clearDefaultDir() {
+        viewModelScope.launch {
+            val current = _exportDefaults.value
+            if (current.hasDefault) {
+                runCatching {
+                    context.contentResolver.releasePersistableUriPermission(
+                        Uri.parse(current.treeUri),
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    )
+                }
+            }
+            prefs.updateExportDefaultDir(useDefault = false, treeUri = "")
+            refreshExportDefaults()
+            _message.value = "已清除默认导出文件夹"
+        }
+    }
+
+    private val _exportState = MutableStateFlow(ExportUiState())
+    val exportState: StateFlow<ExportUiState> = _exportState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            rawTasks.collect { tasks ->
+                // Storage accounting used to run synchronously inside composition and
+                // walked the whole download tree on the main thread (issue #4).
+                val bytes = runCatching {
+                    withContext(Dispatchers.IO) { downloadManager.computeAllocationBytes(tasks) }
+                }.getOrDefault(0L)
+                _storageBytes.value = bytes
+            }
+        }
+    }
+
+    private fun groupTasks(tasks: List<DownloadTaskEntity>): List<DownloadWorkGroup> {
+        if (tasks.isEmpty()) return emptyList()
+        return tasks.groupBy { "${it.sourceId}|${it.contentType}|${it.pathWord}" }
+            .map { (key, list) ->
+                val newest = list.maxByOrNull { it.updatedAt }
+                val type = runCatching { ContentType.valueOf(newest?.contentType ?: list[0].contentType) }
+                    .getOrDefault(ContentType.MANGA)
+                DownloadWorkGroup(
+                    key = key,
+                    title = newest?.workTitle ?: list[0].workTitle,
+                    contentLabel = if (type == ContentType.MANGA) "漫画" else "轻小说",
+                    contentType = type,
+                    pathWord = list[0].pathWord,
+                    tasks = list.sortedBy { it.createdAt },
+                    completedCount = list.count { it.status == "COMPLETED" },
+                    failedCount = list.count { it.status == "FAILED" || it.status == "PAUSED" },
+                    sizeBytes = list.sumOf { downloadManager.dirSize(it.localDir, it.updatedAt) },
+                    latestAt = list.maxOf { it.updatedAt },
+                )
+            }
+            .sortedByDescending { it.latestAt }
+    }
 
     fun retry(task: DownloadTaskEntity) {
         viewModelScope.launch { downloadManager.retryTask(task) }
+    }
+
+    fun retryAllFailed() {
+        if (_busy.value) return
+        viewModelScope.launch {
+            _busy.value = true
+            val count = runCatching { downloadManager.retryAllFailed() }.getOrDefault(0)
+            _busy.value = false
+            _message.value = if (count > 0) "已重新排队 $count 个失败任务" else "没有失败的下载任务"
+        }
     }
 
     fun delete(task: DownloadTaskEntity) {
         viewModelScope.launch { downloadManager.cancelAndDelete(task) }
     }
 
-    fun clearAll() {
-        viewModelScope.launch { downloadManager.clearAllDownloads() }
+    fun deleteGroup(group: DownloadWorkGroup) {
+        viewModelScope.launch {
+            downloadManager.deleteWork(group.tasks)
+            _message.value = "已删除《${group.title}》的离线内容"
+        }
     }
 
-    fun totalBytes(): Long = downloadManager.computeTotalStorageBytes()
+    fun clearAll() {
+        viewModelScope.launch {
+            _busy.value = true
+            runCatching { downloadManager.clearAllDownloads() }
+            _storageBytes.value = 0L
+            _busy.value = false
+            _message.value = "离线内容已全部清除"
+        }
+    }
+
+    fun startExport(group: DownloadWorkGroup, format: ExportFormat, chaptersPerFile: Int = 6) {
+        if (_exportState.value.isExporting) return
+        viewModelScope.launch {
+            _exportState.update { it.copy(group = group, isExporting = true, pendingFormat = format) }
+            val cover = group.tasks.firstOrNull { it.cover.isNotBlank() }?.cover.orEmpty()
+            runCatching {
+                exportManager.exportAll(
+                    workTitle = group.title,
+                    type = group.contentType,
+                    tasks = group.tasks,
+                    format = format,
+                    chaptersPerFile = chaptersPerFile,
+                    workCover = cover,
+                )
+            }
+                .onSuccess { files ->
+                    val defaults = _exportDefaults.value
+                    val defaultUri = defaults.treeUri.takeIf { defaults.useDefault && it.isNotBlank() }
+                    if (defaultUri != null) {
+                        val written = writeToTree(Uri.parse(defaultUri), files, format)
+                        files.forEach { out -> runCatching { out.file.delete() } }
+                        _exportState.value = ExportUiState()
+                        _message.value = resultMessage(
+                            written,
+                            files,
+                            "导出失败：默认文件夹不可写，请重新选择默认路径",
+                        )
+                    } else {
+                        _exportState.update { it.copy(isExporting = false, pendingFiles = files) }
+                    }
+                }
+                .onFailure { err ->
+                    _exportState.value = ExportUiState()
+                    _message.value = err.localizedMessage ?: "导出失败"
+                }
+        }
+    }
+
+    /**
+     * 漫画一次可能产出多个文件（每 6 话一个 / 每卷一 个），所以选的是文件夹而不是单个文件，
+     * 这里把缓存里的成品逐个写入用户选定的目录。
+     */
+    private suspend fun writeToTree(
+        treeUri: Uri,
+        files: List<ExportOutput>,
+        format: ExportFormat,
+    ): Int = withContext(Dispatchers.IO) {
+        runCatching {
+            val resolver = context.contentResolver
+            val parentId = DocumentsContract.getTreeDocumentId(treeUri)
+            val parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentId)
+            var count = 0
+            files.forEach { out ->
+                val uri = DocumentsContract.createDocument(resolver, parent, format.mime, out.fileName)
+                    ?: return@forEach
+                resolver.openOutputStream(uri)?.use { target ->
+                    out.file.inputStream().use { it.copyTo(target) }
+                } ?: return@forEach
+                count++
+            }
+            count
+        }.getOrDefault(0)
+    }
+
+    private fun resultMessage(written: Int, files: List<ExportOutput>, failed: String): String = when {
+        written == 0 -> failed
+        files.size == 1 -> "已导出《${files.first().fileName}》，共 ${files.first().chapterCount} 话"
+        else -> "已导出 $written 个文件（共 ${files.sumOf { it.chapterCount }} 话）"
+    }
+
+    fun completeExport(treeUri: Uri) {
+        val state = _exportState.value
+        val pending = state.pendingFiles
+        if (pending.isEmpty()) return
+        val format = state.pendingFormat ?: ExportFormat.ZIP
+        viewModelScope.launch {
+            val written = writeToTree(treeUri, pending, format)
+            pending.forEach { runCatching { it.file.delete() } }
+            _exportState.value = ExportUiState()
+            _message.value = resultMessage(written, pending, "导出失败：无法写入所选文件夹")
+        }
+    }
+
+    fun cancelExport() {
+        _exportState.value.pendingFiles.forEach { runCatching { it.file.delete() } }
+        _exportState.value = ExportUiState()
+        _message.value = "已取消导出"
+    }
+
+    fun consumeMessage() {
+        _message.value = null
+    }
+
+    fun clearPendingExport() {
+        _exportState.update { it.copy(isExporting = false) }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -81,12 +448,72 @@ fun DownloadScreen(
     onOpenReader: (ContentType, String, String, String, String) -> Unit,
     viewModel: DownloadViewModel = hiltViewModel(),
 ) {
-    val tasks by viewModel.tasks.collectAsState()
-    var storageBytes by remember(tasks.size, tasks.count { it.status == "COMPLETED" }) {
-        mutableLongStateOf(viewModel.totalBytes())
+    val context = LocalContext.current
+    val groups by viewModel.groups.collectAsState()
+    val visibleGroups by viewModel.visibleGroups.collectAsState()
+    val query by viewModel.query.collectAsState()
+    val typeFilter by viewModel.typeFilter.collectAsState()
+    val sort by viewModel.sort.collectAsState()
+    val ascending by viewModel.ascending.collectAsState()
+    val storageBytes by viewModel.storageBytes.collectAsState()
+    val busy by viewModel.busy.collectAsState()
+    val message by viewModel.message.collectAsState()
+    val exportState by viewModel.exportState.collectAsState()
+    val exportDefaults by viewModel.exportDefaults.collectAsState()
+    var pickingDefaultDir by remember { mutableStateOf(false) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    var expandedKeys by remember { mutableStateOf(setOf<String>()) }
+    var showClearConfirm by remember { mutableStateOf(false) }
+    var groupPendingDelete by remember { mutableStateOf<DownloadWorkGroup?>(null) }
+    var exportTarget by remember { mutableStateOf<DownloadWorkGroup?>(null) }
+    var showSearch by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(message) {
+        message?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.consumeMessage()
+        }
     }
 
+    // SAF is used instead of a hard-coded folder: it needs no storage permission on
+    // any supported Android version and lets the user decide where the export lands.
+    val saveLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val uri = result.data?.data
+        if (result.resultCode == Activity.RESULT_OK && uri != null) {
+            if (pickingDefaultDir) {
+                pickingDefaultDir = false
+                viewModel.setExportDefaultDir(uri)
+                if (exportState.pendingFiles.isNotEmpty()) viewModel.completeExport(uri)
+            } else {
+                viewModel.completeExport(uri)
+            }
+        } else {
+            pickingDefaultDir = false
+            viewModel.cancelExport()
+        }
+    }
+
+    LaunchedEffect(exportState.pendingFiles) {
+        if (exportState.pendingFiles.isEmpty()) return@LaunchedEffect
+        // 多个文件 → 直接选目录；单个文件也走目录，交互统一
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching { saveLauncher.launch(intent) }
+            .onFailure {
+                viewModel.cancelExport()
+                snackbarHostState.showSnackbar("无法打开文件夹选择对话框")
+            }
+    }
+
+    val totalFailed = groups.sumOf { it.failedCount }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 navigationIcon = {
@@ -98,20 +525,31 @@ fun DownloadScreen(
                     Column {
                         Text("离线下载管理")
                         Text(
-                            text = "已占用 ${formatBytes(storageBytes)} · ${tasks.count { it.status == "COMPLETED" }}/${tasks.size} 完成",
+                            text = "已占用 ${formatBytes(storageBytes)} · ${groups.size} 部作品 · " +
+                                "${groups.sumOf { it.completedCount }}/${groups.sumOf { it.tasks.size }} 话完成",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 },
                 actions = {
-                    if (tasks.isNotEmpty()) {
-                        IconButton(
-                            onClick = {
-                                viewModel.clearAll()
-                                storageBytes = 0L
-                            },
-                        ) {
+                    IconButton(
+                        onClick = {
+                            showSearch = !showSearch
+                            if (!showSearch) viewModel.updateQuery("")
+                        },
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = "搜索已下载内容")
+                    }
+                    if (totalFailed > 0) {
+                        IconButton(onClick = viewModel::retryAllFailed, enabled = !busy) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "重下全部失败任务")
+                        }
+                    }
+                    if (groups.isNotEmpty()) {
+                        IconButton(onClick = { showClearConfirm = true }, enabled = !busy) {
                             Icon(Icons.Rounded.DeleteSweep, contentDescription = "清空全部离线缓存")
                         }
                     }
@@ -119,109 +557,524 @@ fun DownloadScreen(
             )
         },
     ) { innerPadding ->
-        if (tasks.isEmpty()) {
-            EmptyStateView(
-                title = "暂无离线下载任务",
-                subtitle = "在任意漫画或轻小说详情页点击右上角下载按钮即可批量缓存",
-                modifier = Modifier.padding(innerPadding),
-            )
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            if (showSearch) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = viewModel::updateQuery,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    placeholder = { Text("搜索已下载的作品或章节") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { viewModel.updateQuery("") }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "清空")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                )
+            }
+            Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(tasks, key = { it.taskId }) { task ->
-                    val type = runCatching { ContentType.valueOf(task.contentType) }.getOrDefault(ContentType.MANGA)
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                FilterChip(
+                    selected = typeFilter == null,
+                    onClick = { viewModel.updateTypeFilter(null) },
+                    label = { Text("全部") },
+                )
+                FilterChip(
+                    selected = typeFilter == ContentType.MANGA,
+                    onClick = { viewModel.updateTypeFilter(ContentType.MANGA) },
+                    label = { Text("漫画") },
+                )
+                FilterChip(
+                    selected = typeFilter == ContentType.NOVEL,
+                    onClick = { viewModel.updateTypeFilter(ContentType.NOVEL) },
+                    label = { Text("轻小说") },
+                )
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = viewModel::toggleAscending) {
+                    Icon(
+                        imageVector = if (ascending) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                        contentDescription = if (ascending) "正序，点击切换为逆序" else "逆序，点击切换为正序",
+                    )
+                }
+                Box {
+                    TextButton(onClick = { showSortMenu = true }) {
+                        Icon(Icons.Rounded.Sort, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(sort.label, style = MaterialTheme.typography.labelLarge)
+                    }
+                    DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                        DownloadSort.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = {
                                     Text(
-                                        text = task.workTitle,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "${if (type == ContentType.MANGA) "漫画" else "轻小说"} · ${task.chapterName}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (task.status == "COMPLETED") {
-                                    IconButton(
-                                        onClick = {
-                                            onOpenReader(type, task.pathWord, task.chapterId, task.workTitle, task.cover)
+                                        option.label + if (sort == option) {
+                                            if (ascending) " · 正序" else " · 逆序"
+                                        } else {
+                                            ""
                                         },
-                                    ) {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "离线阅读")
-                                    }
-                                } else if (task.status == "FAILED") {
-                                    IconButton(onClick = { viewModel.retry(task) }) {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = "重试")
-                                    }
-                                }
-                                IconButton(onClick = { viewModel.delete(task) }) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "删除")
-                                }
-                            }
-
-                            Spacer(Modifier.height(6.dp))
-                            val progress = if (task.totalCount > 0) {
-                                (task.downloadedCount.toFloat() / task.totalCount).coerceIn(0f, 1f)
-                            } else {
-                                if (task.status == "COMPLETED") 1f else 0f
-                            }
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                modifier = Modifier.fillMaxWidth(),
+                                    )
+                                },
+                                onClick = {
+                                    viewModel.updateSort(option)
+                                    showSortMenu = false
+                                },
                             )
-                            Spacer(Modifier.height(4.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = when (task.status) {
-                                        "QUEUED" -> "排队中"
-                                        "DOWNLOADING" -> "下载中 (${task.downloadedCount}/${task.totalCount})"
-                                        "COMPLETED" -> "已离线就绪"
-                                        "FAILED" -> "失败：${task.errorMessage}"
-                                        else -> task.status
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (task.status == "FAILED") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = "${(progress * 100).toInt()}%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
-                            }
                         }
                     }
                 }
             }
+
+            if (groups.isEmpty()) {
+                EmptyStateView(
+                    title = "暂无离线下载任务",
+                    subtitle = "在任意漫画或轻小说详情页点击右上角下载按钮即可批量缓存",
+                )
+            } else if (visibleGroups.isEmpty()) {
+                EmptyStateView(
+                    title = "没有匹配的已下载内容",
+                    subtitle = if (query.isBlank()) "换个类型筛选试试" else "试试其它关键词",
+                )
+            } else {
+                LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                if (totalFailed > 0) {
+                    item(key = "failed_banner") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "$totalFailed 个章节因网络问题中断",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = viewModel::retryAllFailed, enabled = !busy) {
+                                    Text("一键重下")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                items(visibleGroups, key = { it.key }) { group ->
+                    val expanded = group.key in expandedKeys
+                    DownloadGroupCard(
+                        group = group,
+                        expanded = expanded,
+                        onToggle = {
+                            expandedKeys = if (expanded) expandedKeys - group.key else expandedKeys + group.key
+                        },
+                        onRetry = viewModel::retry,
+                        onDeleteTask = viewModel::delete,
+                        onDeleteGroup = { groupPendingDelete = group },
+                        onExport = { exportTarget = group },
+                        onOpenReader = onOpenReader,
+                    )
+                }
+                }
+            }
         }
     }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            icon = { Icon(Icons.Rounded.DeleteSweep, contentDescription = null) },
+            title = { Text("清空全部离线内容？") },
+            text = {
+                Text(
+                    "此操作会删除所有作品的已下载章节文件与下载记录（共 " +
+                        "${groups.sumOf { it.tasks.size }} 个章节，占用 ${formatBytes(storageBytes)}），" +
+                        "删除后需要重新下载才能离线阅读。\n\n" +
+                        "书架收藏、阅读进度与阅读历史不受影响。该操作无法撤销。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearConfirm = false
+                    viewModel.clearAll()
+                }) {
+                    Text("确认清空", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) { Text("取消") }
+            },
+        )
+    }
+
+    groupPendingDelete?.let { group ->
+        AlertDialog(
+            onDismissRequest = { groupPendingDelete = null },
+            title = { Text("删除《${group.title}》的离线内容？") },
+            text = {
+                Text("将删除这部作品已下载的 ${group.tasks.size} 个章节（占用 ${formatBytes(group.sizeBytes)}）。在读书架与进度不受影响。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.deleteGroup(group)
+                    groupPendingDelete = null
+                }) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { groupPendingDelete = null }) { Text("取消") }
+            },
+        )
+    }
+
+    exportTarget?.let { group ->
+        ExportFormatDialog(
+            group = group,
+            defaults = exportDefaults,
+            onToggleDefault = viewModel::setUseDefaultDir,
+            onClearDefault = viewModel::clearDefaultDir,
+            onPickDefault = {
+                pickingDefaultDir = true
+                runCatching {
+                    saveLauncher.launch(
+                        Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                            addFlags(
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+                            )
+                        },
+                    )
+                }
+            },
+            onDismiss = { exportTarget = null },
+            onConfirm = { format, chaptersPerFile ->
+                exportTarget = null
+                viewModel.startExport(group, format, chaptersPerFile)
+            },
+        )
+    }
+
+    if (exportState.isExporting) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("正在打包导出…") },
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        "正在生成 ${exportState.pendingFormat?.label ?: "文件"}，章节较多时需要稍等",
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            },
+            confirmButton = {},
+        )
+    }
+}
+
+@Composable
+private fun DownloadGroupCard(
+    group: DownloadWorkGroup,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onRetry: (DownloadTaskEntity) -> Unit,
+    onDeleteTask: (DownloadTaskEntity) -> Unit,
+    onDeleteGroup: () -> Unit,
+    onExport: () -> Unit,
+    onOpenReader: (ContentType, String, String, String, String) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(12.dp)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(start = 10.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = if (expanded) "收起" else "展开",
+                modifier = Modifier.rotate(if (expanded) 90f else 0f),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(4.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = group.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = buildString {
+                        append(group.contentLabel)
+                        append(" · ${group.completedCount}/${group.tasks.size} 话")
+                        if (group.sizeBytes > 0) append(" · ${formatBytes(group.sizeBytes)}")
+                        if (group.failedCount > 0) append(" · ${group.failedCount} 话失败")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (group.failedCount > 0) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(onClick = onExport) {
+                Icon(Icons.Rounded.FileDownload, contentDescription = "导出这部作品")
+            }
+            IconButton(onClick = onDeleteGroup) {
+                Icon(Icons.Rounded.Delete, contentDescription = "删除这部作品的离线内容")
+            }
+        }
+
+        val progress = if (group.tasks.isEmpty()) 0f else group.completedCount.toFloat() / group.tasks.size
+        LinearProgressIndicator(
+            progress = { progress.coerceIn(0f, 1f) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp),
+        )
+
+        if (expanded) {
+            Spacer(Modifier.height(6.dp))
+            group.tasks.forEach { task ->
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                DownloadChapterRow(
+                    task = task,
+                    contentType = group.contentType,
+                    onRetry = { onRetry(task) },
+                    onDelete = { onDeleteTask(task) },
+                    onOpenReader = {
+                        onOpenReader(group.contentType, task.pathWord, task.chapterId, task.workTitle, task.cover)
+                    },
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun DownloadChapterRow(
+    task: DownloadTaskEntity,
+    contentType: ContentType,
+    onRetry: () -> Unit,
+    onDelete: () -> Unit,
+    onOpenReader: () -> Unit,
+) {
+    val failed = task.status == "FAILED" || task.status == "PAUSED"
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = task.chapterName,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val statusText = when (task.status) {
+                "QUEUED" -> "排队中"
+                "DOWNLOADING" -> "下载中 ${task.downloadedCount}/${task.totalCount}"
+                "COMPLETED" -> "已离线就绪"
+                "FAILED" -> "失败：${task.errorMessage.ifBlank { "网络异常" }}"
+                "PAUSED" -> "已暂停"
+                else -> task.status
+            }
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (task.status == "DOWNLOADING" && task.totalCount > 0) {
+                val p = (task.downloadedCount.toFloat() / task.totalCount).coerceIn(0f, 1f)
+                LinearProgressIndicator(
+                    progress = { p },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 3.dp, end = 8.dp)
+                        .height(3.dp),
+                )
+            }
+        }
+        if (task.status == "COMPLETED") {
+            IconButton(onClick = onOpenReader) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = "离线阅读")
+            }
+        } else if (failed) {
+            IconButton(onClick = onRetry) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "重试")
+            }
+        }
+        IconButton(onClick = onDelete) {
+            Icon(Icons.Rounded.Delete, contentDescription = "删除")
+        }
+    }
+}
+
+@Composable
+private fun ExportFormatDialog(
+    group: DownloadWorkGroup,
+    defaults: ExportDefaults,
+    onToggleDefault: (Boolean) -> Unit,
+    onClearDefault: () -> Unit,
+    onPickDefault: () -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: (ExportFormat, Int) -> Unit,
+) {
+    val options = ExportFormat.entries.filter { it.supports(group.contentType) }
+    var selected by remember(group.key) { mutableStateOf(options.first()) }
+    var chaptersText by remember(group.key) { mutableStateOf("6") }
+    val isMangaExport = group.contentType == ContentType.MANGA
+    val chaptersPerFile = chaptersText.toIntOrNull()?.coerceIn(1, 99) ?: 6
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("导出《${group.title}》") },
+        text = {
+            Column {
+                Text(
+                    text = buildString {
+                        append("将把已下载的 ${group.completedCount} 个章节导出到本地。")
+                        if (group.contentType == ContentType.MANGA) {
+                            append("\n漫画按话每 ${chaptersPerFile} 话一个文件；下载的是卷则一卷一个文件。")
+                        } else {
+                            append("\n轻小说始终合并为单本，目录含卷与章节两级。")
+                        }
+                        append("\n下一步会要求选择保存文件夹。选择格式：")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                options.forEach { format ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selected = format }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = selected == format, onClick = { selected = format })
+                        Spacer(Modifier.width(6.dp))
+                        Column {
+                            Text(format.label, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = format.description,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                if (isMangaExport) {
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedTextField(
+                        value = chaptersText,
+                        onValueChange = { input ->
+                            chaptersText = input.filter { it.isDigit() }.take(2)
+                        },
+                        label = { Text("每个文件合并话数") },
+                        supportingText = { Text("默认 6，范围 1-99") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("导出到默认文件夹", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = if (defaults.hasDefault) defaults.label else "尚未设置，点击右侧选择",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = defaults.useDefault,
+                        onCheckedChange = { on ->
+                            if (on && !defaults.hasDefault) onPickDefault() else onToggleDefault(on)
+                        },
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onPickDefault) {
+                        Text(if (defaults.hasDefault) "重新选择" else "选择默认文件夹")
+                    }
+                    if (defaults.hasDefault) {
+                        TextButton(onClick = onClearDefault) { Text("清除") }
+                    }
+                }
+                if (group.contentType == ContentType.MANGA) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "漫画为图片内容，因此不提供 TXT 格式；EPUB 里每张图独立成页，页码与实际页数一致。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(selected, chaptersPerFile) }) { Text("开始导出") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }
 
 private fun formatBytes(bytes: Long): String {
     return when {
         bytes < 1024L -> "${bytes}B"
         bytes < 1024L * 1024L -> "${bytes / 1024L}KB"
-        else -> String.format("%.1fMB", bytes / (1024.0 * 1024.0))
+        bytes < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.1fMB", bytes / (1024.0 * 1024.0))
+        else -> String.format(Locale.US, "%.2fGB", bytes / (1024.0 * 1024.0 * 1024.0))
     }
 }

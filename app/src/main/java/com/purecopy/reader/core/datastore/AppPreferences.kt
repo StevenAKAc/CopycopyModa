@@ -77,6 +77,9 @@ data class AppSettings(
     val allowInsecureTls: Boolean = false,
     val enableSmartDoh: Boolean = false,
     val deviceId: String = "",
+    // 导出默认目录（以开关方式启用，可随时清除）
+    val exportUseDefaultDir: Boolean = false,
+    val exportDefaultDirUri: String = "",
     // Manga reader
     val mangaReadMode: MangaReadMode = MangaReadMode.WEBTOON,
     val mangaVolumeKeyTurn: Boolean = true,
@@ -92,6 +95,10 @@ data class AppSettings(
     val novelUseSerifFont: Boolean = false,
     val novelCustomFontPath: String = "",
     val novelVolumeKeyTurn: Boolean = true,
+    // Bookshelf
+    val bookshelfSort: String = "TIME",
+    val bookshelfOnlyUpdate: Boolean = false,
+    val bookshelfSortAsc: Boolean = false,
     // Account (optional)
     val copyToken: String = "",
     val copyUsername: String = "",
@@ -133,6 +140,8 @@ class AppPreferencesRepository @Inject constructor(
         val MANGA_VOL_KEY = booleanPreferencesKey("manga_vol_key")
         val MANGA_SCREEN_ON = booleanPreferencesKey("manga_screen_on")
         val MANGA_STATUS_BAR = booleanPreferencesKey("manga_status_bar")
+        val EXPORT_USE_DEFAULT_DIR = booleanPreferencesKey("export_use_default_dir")
+        val EXPORT_DEFAULT_DIR_URI = stringPreferencesKey("export_default_dir_uri")
 
         val NOVEL_PAGE_MODE = stringPreferencesKey("novel_page_mode")
         val NOVEL_THEME = stringPreferencesKey("novel_theme")
@@ -143,6 +152,10 @@ class AppPreferencesRepository @Inject constructor(
         val NOVEL_SERIF = booleanPreferencesKey("novel_serif")
         val NOVEL_CUSTOM_FONT = stringPreferencesKey("novel_custom_font")
         val NOVEL_VOL_KEY = booleanPreferencesKey("novel_vol_key")
+
+        val BOOKSHELF_SORT = stringPreferencesKey("bookshelf_sort")
+        val BOOKSHELF_ONLY_UPDATE = booleanPreferencesKey("bookshelf_only_update")
+        val BOOKSHELF_SORT_ASC = booleanPreferencesKey("bookshelf_sort_asc")
 
         val COPY_TOKEN = stringPreferencesKey("copy_token")
         val COPY_USERNAME = stringPreferencesKey("copy_username")
@@ -184,6 +197,8 @@ class AppPreferencesRepository @Inject constructor(
             mangaVolumeKeyTurn = p[Keys.MANGA_VOL_KEY] ?: true,
             mangaKeepScreenOn = p[Keys.MANGA_SCREEN_ON] ?: true,
             mangaShowStatusBar = p[Keys.MANGA_STATUS_BAR] ?: true,
+            exportUseDefaultDir = p[Keys.EXPORT_USE_DEFAULT_DIR] ?: false,
+            exportDefaultDirUri = p[Keys.EXPORT_DEFAULT_DIR_URI] ?: "",
             novelPageMode = p[Keys.NOVEL_PAGE_MODE]?.let { runCatching { NovelPageMode.valueOf(it) }.getOrNull() } ?: NovelPageMode.SLIDE,
             novelTheme = p[Keys.NOVEL_THEME]?.let { runCatching { NovelThemePreset.valueOf(it) }.getOrNull() } ?: NovelThemePreset.PARCHMENT,
             novelFontSizeSp = p[Keys.NOVEL_FONT_SIZE] ?: 18f,
@@ -193,6 +208,9 @@ class AppPreferencesRepository @Inject constructor(
             novelUseSerifFont = p[Keys.NOVEL_SERIF] ?: false,
             novelCustomFontPath = p[Keys.NOVEL_CUSTOM_FONT] ?: "",
             novelVolumeKeyTurn = p[Keys.NOVEL_VOL_KEY] ?: true,
+            bookshelfSort = p[Keys.BOOKSHELF_SORT] ?: "TIME",
+            bookshelfOnlyUpdate = p[Keys.BOOKSHELF_ONLY_UPDATE] ?: false,
+            bookshelfSortAsc = p[Keys.BOOKSHELF_SORT_ASC] ?: false,
             copyToken = p[Keys.COPY_TOKEN] ?: "",
             copyUsername = p[Keys.COPY_USERNAME] ?: "",
             copyNickname = p[Keys.COPY_NICKNAME] ?: "",
@@ -277,6 +295,13 @@ class AppPreferencesRepository @Inject constructor(
         }
     }
 
+    suspend fun updateExportDefaultDir(useDefault: Boolean, treeUri: String) {
+        context.dataStore.edit {
+            it[Keys.EXPORT_USE_DEFAULT_DIR] = useDefault
+            it[Keys.EXPORT_DEFAULT_DIR_URI] = treeUri
+        }
+    }
+
     suspend fun updateNovelReader(
         pageMode: NovelPageMode,
         theme: NovelThemePreset,
@@ -300,6 +325,15 @@ class AppPreferencesRepository @Inject constructor(
             it[Keys.T2S_NOVEL] = convertT2S
             it[Keys.NOVEL_CUSTOM_FONT] = customFontPath
             it[Keys.NOVEL_VOL_KEY] = volumeKeyTurn
+        }
+    }
+
+    suspend fun updateBookshelfSort(sort: String, onlyUpdate: Boolean, ascending: Boolean = false) {
+        context.dataStore.edit {
+            it[Keys.BOOKSHELF_SORT] = sort
+            it[Keys.BOOKSHELF_ONLY_UPDATE] = onlyUpdate
+            // 之前漏写了方向，导致「正序/逆序」一重启就回到默认
+            it[Keys.BOOKSHELF_SORT_ASC] = ascending
         }
     }
 
@@ -340,6 +374,13 @@ class AppPreferencesRepository @Inject constructor(
         novelTheme: NovelThemePreset,
         novelFontSizeSp: Float,
         novelLineHeight: Float,
+        mangaVolumeKeyTurn: Boolean = true,
+        mangaKeepScreenOn: Boolean = true,
+        mangaShowStatusBar: Boolean = true,
+        novelParagraphSpacingDp: Float = 12f,
+        novelHorizontalPaddingDp: Float = 20f,
+        novelUseSerifFont: Boolean = false,
+        novelVolumeKeyTurn: Boolean = true,
     ) {
         context.dataStore.edit {
             it[Keys.THEME_MODE] = themeMode.name
@@ -351,6 +392,14 @@ class AppPreferencesRepository @Inject constructor(
             it[Keys.NOVEL_THEME] = novelTheme.name
             it[Keys.NOVEL_FONT_SIZE] = novelFontSizeSp
             it[Keys.NOVEL_LINE_HEIGHT] = novelLineHeight
+            // 阅读器细节设置：均属应用内设置，随备份一并恢复
+            it[Keys.MANGA_VOL_KEY] = mangaVolumeKeyTurn
+            it[Keys.MANGA_SCREEN_ON] = mangaKeepScreenOn
+            it[Keys.MANGA_STATUS_BAR] = mangaShowStatusBar
+            it[Keys.NOVEL_PARA_SPACING] = novelParagraphSpacingDp
+            it[Keys.NOVEL_H_PADDING] = novelHorizontalPaddingDp
+            it[Keys.NOVEL_SERIF] = novelUseSerifFont
+            it[Keys.NOVEL_VOL_KEY] = novelVolumeKeyTurn
         }
     }
 }

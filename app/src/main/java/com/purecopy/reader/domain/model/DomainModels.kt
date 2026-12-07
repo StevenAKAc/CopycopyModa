@@ -1,5 +1,6 @@
 package com.purecopy.reader.domain.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -29,6 +30,7 @@ data class TagItem(
     val count: Int = 0,
 )
 
+@Immutable
 @Serializable
 data class WorkSummary(
     val sourceId: String = "copymanga",
@@ -76,7 +78,12 @@ data class FilterOptions(
 )
 
 data class FilterParams(
-    val theme: String = "",
+    /**
+     * Theme filter. The CopyManga v3 API supports a single theme per request, so only
+     * the first entry is applied server side; multi-tag AND (issue #10) is resolved by
+     * intersecting paged results in [com.purecopy.reader.feature.category.CategoryViewModel].
+     */
+    val themes: List<String> = emptyList(),
     val top: String = "",
     val ordering: String = "-popular",
 )

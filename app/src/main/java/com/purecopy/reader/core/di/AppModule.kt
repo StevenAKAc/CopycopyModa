@@ -3,7 +3,9 @@ package com.purecopy.reader.core.di
 import android.content.Context
 import androidx.room.Room
 import com.purecopy.reader.core.database.BookshelfDao
+import com.purecopy.reader.core.database.BookshelfFolderDao
 import com.purecopy.reader.core.database.DownloadTaskDao
+import com.purecopy.reader.core.database.MIGRATION_1_2
 import com.purecopy.reader.core.database.PureCopyDatabase
 import com.purecopy.reader.core.database.ReadingHistoryDao
 import com.purecopy.reader.domain.source.ContentSource
@@ -27,11 +29,14 @@ object DatabaseModule {
             context,
             PureCopyDatabase::class.java,
             "purecopy.db",
-        ).fallbackToDestructiveMigration().build()
+        ).addMigrations(MIGRATION_1_2).fallbackToDestructiveMigration().build()
     }
 
     @Provides
     fun provideBookshelfDao(db: PureCopyDatabase): BookshelfDao = db.bookshelfDao()
+
+    @Provides
+    fun provideBookshelfFolderDao(db: PureCopyDatabase): BookshelfFolderDao = db.bookshelfFolderDao()
 
     @Provides
     fun provideReadingHistoryDao(db: PureCopyDatabase): ReadingHistoryDao = db.readingHistoryDao()

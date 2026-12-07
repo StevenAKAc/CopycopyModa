@@ -46,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -77,6 +78,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import com.purecopy.reader.R
 
 data class ProfileUiState(
     val isLoggingIn: Boolean = false,
@@ -190,7 +192,7 @@ fun ProfileScreen(
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
-        topBar = { TopAppBar(title = { Text("我的 · CopyCopy") }) },
+        topBar = { TopAppBar(title = { Text("我的 · ${stringResource(R.string.app_name)}") }) },
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier

@@ -405,7 +405,12 @@ class CopyMangaSource @Inject constructor(
             "limit" to limit.toString(),
             "offset" to offset.toString(),
         )
-        if (filter.theme.isNotBlank()) params["theme"] = filter.theme
+        // Verified against the live v3 API: `theme` is SINGLE-valued. Sending a comma
+        // separated list ("a,b") returns 0 results and repeating the parameter only keeps
+        // the last value. Multi-tag AND therefore has to be composed by the caller
+        // (see CategoryViewModel), this layer always filters by the first theme.
+        val themes = filter.themes.filter { it.isNotBlank() }.distinct()
+        if (themes.isNotEmpty()) params["theme"] = themes.first()
 
         return when (type) {
             ContentType.MANGA -> {
@@ -533,16 +538,33 @@ class CopyMangaSource @Inject constructor(
         return detail
     }
 
+    /**
+     * 网页端改版后旧的 class 选择器已经失效，这里按优先级尝试多种写法，
+     * 覆盖 SSR 页面、SPA 内联 JSON 与 og:image 三种来源（issue：详情页封面空白）。
+     */
+    private fun extractCoverFromHtml(html: String): String {
+        val patterns = listOf(
+            """class="[^"]*(?:comicParticulars-left-img|comicCover|comic-cover|cover)[^"]*"[\s\S]{0,300}?(?:data-src|data-original|src)="([^"]+)""",
+            """<meta\s+(?:property|name)="og:image"\s+content="([^"]+)""",
+            """"(?:cover|coverUrl|cover_url|image|img)"\s*:\s*"(https?://[^"]+?)""",
+            """(https?://[^"'\s]+?/(?:cover|cover_img)/[^"'\s]+?\.(?:jpg|jpeg|png|webp))""",
+        )
+        for (pattern in patterns) {
+            val candidate = Regex(pattern).find(html)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            if (candidate.startsWith("http") && !candidate.contains("logo") && !candidate.contains("favicon")) {
+                return candidate
+            }
+        }
+        return ""
+    }
+
     private suspend fun fetchMangaDetailFromWeb(pathWord: String, t2s: Boolean): WorkDetail = withContext(Dispatchers.IO) {
         val html = fetchWebHtml("/comic/${encodePath(pathWord)}")
         val title = Regex("""<h6[^>]*title="([^"]+)"[^>]*>""")
             .find(html)?.groupValues?.getOrNull(1)
             ?: Regex("""<title>([^<]+)</title>""").find(html)?.groupValues?.getOrNull(1)?.substringBefore("-")?.trim()
             ?: pathWord
-        val cover = Regex("""class="comicParticulars-left-img"[\s\S]{0,400}?data-src="([^"]+)"""")
-            .find(html)?.groupValues?.getOrNull(1)
-            ?: Regex("""<meta\s+property="og:image"\s+content="([^"]+)"""")
-                .find(html)?.groupValues?.getOrNull(1).orEmpty()
+        val cover = extractCoverFromHtml(html).ifBlank { CoverMemo.get(pathWord) }
         val brief = Regex("""class="intro"[^>]*>([\s\S]*?)</p>""")
             .find(html)?.groupValues?.getOrNull(1)
             ?.replace(Regex("<[^>]+>"), "")?.trim().orEmpty()

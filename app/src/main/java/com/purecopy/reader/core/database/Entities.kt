@@ -25,6 +25,28 @@ data class BookshelfEntity(
     val hasUpdate: Boolean = false,
     val addedAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
+    /** User-created folder id; blank means it lives at the bookshelf root. */
+    val folderId: String = "",
+    /**
+     * Timestamp of the last "interaction" used for the default reading-history ordering.
+     * Set when the book is added and bumped every time reading progress is recorded.
+     */
+    val lastReadAt: Long = System.currentTimeMillis(),
+)
+
+/**
+ * User-created bookshelf folder. Folders are scoped per content type so that the
+ * manga shelf and the novel shelf keep independent structures.
+ */
+@Serializable
+@Entity(tableName = "bookshelf_folders")
+data class BookshelfFolderEntity(
+    @PrimaryKey
+    val id: String,
+    val name: String,
+    val contentType: String,
+    val sortOrder: Int = 0,
+    val createdAt: Long = System.currentTimeMillis(),
 )
 
 @Serializable

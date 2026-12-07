@@ -1,6 +1,9 @@
 package com.purecopy.reader.core.backup
 
+import com.purecopy.reader.BuildConfig
 import com.purecopy.reader.core.database.BookshelfDao
+import com.purecopy.reader.core.database.BookshelfFolderDao
+import com.purecopy.reader.core.database.BookshelfFolderEntity
 import com.purecopy.reader.core.database.BookshelfEntity
 import com.purecopy.reader.core.database.ReadingHistoryDao
 import com.purecopy.reader.core.database.ReadingHistoryEntity
@@ -34,6 +37,19 @@ data class BackupPreferencesSnapshot(
     val novelTheme: NovelThemePreset = NovelThemePreset.PARCHMENT,
     val novelFontSizeSp: Float = 18f,
     val novelLineHeightMultiplier: Float = 1.65f,
+    // 漫画阅读器
+    val mangaVolumeKeyTurn: Boolean = true,
+    val mangaKeepScreenOn: Boolean = true,
+    val mangaShowStatusBar: Boolean = true,
+    // 轻小说阅读器（自定义字体是外部文件路径，不纳入备份）
+    val novelParagraphSpacingDp: Float = 12f,
+    val novelHorizontalPaddingDp: Float = 20f,
+    val novelUseSerifFont: Boolean = false,
+    val novelVolumeKeyTurn: Boolean = true,
+    // 书架排序（Fork 新增：顺序与「只看有更新」）
+    val bookshelfSort: String = "TIME",
+    val bookshelfSortAsc: Boolean = false,
+    val bookshelfOnlyUpdate: Boolean = false,
 )
 
 @Serializable
@@ -41,6 +57,8 @@ data class PureCopyBackupPayload(
     val schemaVersion: Int = 1,
     val exportedAt: Long = System.currentTimeMillis(),
     val bookshelf: List<BookshelfEntity> = emptyList(),
+    /** 书架文件夹结构（v2 起）：没有它，恢复后书会指向不存在的文件夹。 */
+    val folders: List<BookshelfFolderEntity> = emptyList(),
     val history: List<ReadingHistoryEntity> = emptyList(),
     val preferences: BackupPreferencesSnapshot = BackupPreferencesSnapshot(),
 )
@@ -48,12 +66,14 @@ data class PureCopyBackupPayload(
 data class RestoreSummary(
     val bookshelfMerged: Int,
     val historyMerged: Int,
+    val foldersMerged: Int = 0,
 )
 
 @Singleton
 class BackupManager @Inject constructor(
     private val bookshelfDao: BookshelfDao,
     private val historyDao: ReadingHistoryDao,
+    private val folderDao: BookshelfFolderDao,
     private val prefs: AppPreferencesRepository,
     private val clientManager: NetworkClientManager,
 ) {
@@ -66,9 +86,10 @@ class BackupManager @Inject constructor(
     suspend fun exportJson(): String {
         val settings = prefs.current()
         val payload = PureCopyBackupPayload(
-            schemaVersion = 1,
+            schemaVersion = 2,
             exportedAt = System.currentTimeMillis(),
             bookshelf = bookshelfDao.getAll(),
+            folders = folderDao.getAll(),
             history = historyDao.getAll(),
             preferences = BackupPreferencesSnapshot(
                 themeMode = settings.themeMode,
@@ -80,6 +101,16 @@ class BackupManager @Inject constructor(
                 novelTheme = settings.novelTheme,
                 novelFontSizeSp = settings.novelFontSizeSp,
                 novelLineHeightMultiplier = settings.novelLineHeightMultiplier,
+                mangaVolumeKeyTurn = settings.mangaVolumeKeyTurn,
+                mangaKeepScreenOn = settings.mangaKeepScreenOn,
+                mangaShowStatusBar = settings.mangaShowStatusBar,
+                novelParagraphSpacingDp = settings.novelParagraphSpacingDp,
+                novelHorizontalPaddingDp = settings.novelHorizontalPaddingDp,
+                novelUseSerifFont = settings.novelUseSerifFont,
+                novelVolumeKeyTurn = settings.novelVolumeKeyTurn,
+                bookshelfSort = settings.bookshelfSort,
+                bookshelfSortAsc = settings.bookshelfSortAsc,
+                bookshelfOnlyUpdate = settings.bookshelfOnlyUpdate,
             ),
         )
         return json.encodeToString(payload)
@@ -87,7 +118,12 @@ class BackupManager @Inject constructor(
 
     suspend fun importJson(rawJson: String): RestoreSummary {
         val payload = json.decodeFromString<PureCopyBackupPayload>(rawJson)
-        val mergedShelf = mergeBookshelf(bookshelfDao.getAll(), payload.bookshelf)
+
+        // 先恢复文件夹，再恢复书：否则书上的 folderId 会指向不存在的文件夹
+        payload.folders.forEach { folderDao.upsert(it) }
+        val validFolderIds = folderDao.getAll().map { it.id }.toSet()
+        val normalized = normalizeFolderIds(payload.bookshelf, validFolderIds)
+        val mergedShelf = mergeBookshelf(bookshelfDao.getAll(), normalized)
         val mergedHistory = mergeHistory(historyDao.getAll(), payload.history)
 
         bookshelfDao.upsertAll(mergedShelf)
@@ -104,10 +140,23 @@ class BackupManager @Inject constructor(
             novelTheme = p.novelTheme,
             novelFontSizeSp = p.novelFontSizeSp,
             novelLineHeight = p.novelLineHeightMultiplier,
+            mangaVolumeKeyTurn = p.mangaVolumeKeyTurn,
+            mangaKeepScreenOn = p.mangaKeepScreenOn,
+            mangaShowStatusBar = p.mangaShowStatusBar,
+            novelParagraphSpacingDp = p.novelParagraphSpacingDp,
+            novelHorizontalPaddingDp = p.novelHorizontalPaddingDp,
+            novelUseSerifFont = p.novelUseSerifFont,
+            novelVolumeKeyTurn = p.novelVolumeKeyTurn,
         )
+        // 书架排序是 Fork 新增的偏好，旧备份里没有，失败也不该影响整体恢复
+        runCatching {
+            prefs.updateBookshelfSort(p.bookshelfSort, p.bookshelfOnlyUpdate, p.bookshelfSortAsc)
+        }
+
         return RestoreSummary(
             bookshelfMerged = payload.bookshelf.size,
             historyMerged = payload.history.size,
+            foldersMerged = payload.folders.size,
         )
     }
 
@@ -191,12 +240,26 @@ class BackupManager @Inject constructor(
         }
         val cleanDir = remoteDir.trim().trim('/')
         val dirUrl = if (cleanDir.isEmpty()) "$cleanBase/" else "$cleanBase/$cleanDir/"
-        val fileUrl = "${dirUrl}purecopy_backup.json"
+        // Variant specific file name: the official app (and the debug/mod builds) can share
+        // one WebDAV account without overwriting each other's backup.
+        val fileUrl = "${dirUrl}purecopy_backup${BuildConfig.BUILD_TAG}.json"
         val auth = Credentials.basic(user, pass)
         return Triple(dirUrl, fileUrl, auth)
     }
 
     companion object {
+        /**
+         * 恢复/迁移数据时兜底：folderId 指向不存在的文件夹，说明这条归属已失效，
+         * 直接归位到书架根目录，避免出现「在全部里看得到、进哪个文件夹都找不到」的孤儿书。
+         */
+        fun normalizeFolderIds(
+            items: List<BookshelfEntity>,
+            validFolderIds: Set<String>,
+        ): List<BookshelfEntity> = items.map { item ->
+            if (item.folderId.isBlank() || item.folderId in validFolderIds) item
+            else item.copy(folderId = "")
+        }
+
         fun mergeBookshelf(
             local: List<BookshelfEntity>,
             incoming: List<BookshelfEntity>,

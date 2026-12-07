@@ -1,7 +1,9 @@
 package com.purecopy.reader.core.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,16 +33,22 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
 import com.purecopy.reader.domain.model.ContentType
 import com.purecopy.reader.domain.model.WorkSummary
 
@@ -68,6 +76,7 @@ fun ContentTypeSegmentedBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WorkGridCard(
     work: WorkSummary,
@@ -75,11 +84,16 @@ fun WorkGridCard(
     modifier: Modifier = Modifier,
     badgeText: String? = null,
     showUpdateDot: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
 ) {
+    val placeholderColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val placeholderPainter = remember(placeholderColor) { ColorPainter(placeholderColor) }
+    var loadFailed by remember(work.cover) { mutableStateOf(false) }
+
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = RoundedCornerShape(10.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -92,34 +106,32 @@ fun WorkGridCard(
                     .aspectRatio(0.73f)
                     .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)),
             ) {
-                SubcomposeAsyncImage(
+                // AsyncImage instead of SubcomposeAsyncImage: the subcompose-based variant
+                // costs a layout+measure pass per list item and was the main cause of the
+                // low frame rate while scrolling the grid-heavy pages (issue #4).
+                AsyncImage(
                     model = work.cover,
                     contentDescription = work.title,
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter,
+                    placeholder = placeholderPainter,
+                    error = placeholderPainter,
+                    onSuccess = { loadFailed = false },
+                    onError = { loadFailed = true },
                     modifier = Modifier.fillMaxSize(),
-                    loading = {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                        )
-                    },
-                    error = {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.BrokenImage,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    },
                 )
+
+                // The plain AsyncImage API has no subcomposable error slot, so the
+                // "broken image" hint is drawn as an overlay instead (tinted properly,
+                // otherwise it is invisible on the dark theme).
+                if (loadFailed) {
+                    Icon(
+                        imageVector = Icons.Rounded.BrokenImage,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                }
 
                 if (badgeText != null) {
                     Box(

@@ -39,6 +39,7 @@ import com.purecopy.reader.feature.rank.RankScreen
 import com.purecopy.reader.feature.reader.manga.MangaReaderScreen
 import com.purecopy.reader.feature.reader.novel.NovelReaderScreen
 import com.purecopy.reader.feature.search.SearchScreen
+import com.purecopy.reader.feature.tag.TagWorksScreen
 import kotlinx.serialization.Serializable
 
 // Type-safe routes
@@ -66,6 +67,11 @@ import kotlinx.serialization.Serializable
 @Serializable data object DownloadsRoute
 @Serializable data object NetworkToolboxRoute
 @Serializable data object BackupWebDavRoute
+@Serializable data class TagWorksRoute(
+    val contentType: String,
+    val tagPathWord: String,
+    val label: String,
+)
 
 private data class BottomTab(
     val route: Any,
@@ -100,6 +106,10 @@ fun PureCopyRoot() {
             ContentType.MANGA -> navController.navigate(MangaReaderRoute(pathWord, chapterId, title, cover))
             ContentType.NOVEL -> navController.navigate(NovelReaderRoute(pathWord, chapterId, title, cover))
         }
+    }
+
+    fun openTag(type: ContentType, tagPathWord: String, tagName: String) {
+        navController.navigate(TagWorksRoute(type.name, tagPathWord, tagName))
     }
 
     Scaffold(
@@ -153,10 +163,16 @@ fun PureCopyRoot() {
                     )
                 }
                 composable<CategoryRoute> {
-                    CategoryScreen(onOpenDetail = ::openDetail)
+                    CategoryScreen(
+                        onOpenSearch = { type -> navController.navigate(SearchRoute(type.name)) },
+                        onOpenDetail = ::openDetail,
+                    )
                 }
                 composable<RankRoute> {
-                    RankScreen(onOpenDetail = ::openDetail)
+                    RankScreen(
+                        onOpenSearch = { type -> navController.navigate(SearchRoute(type.name)) },
+                        onOpenDetail = ::openDetail,
+                    )
                 }
                 composable<BookshelfRoute> {
                     BookshelfScreen(onOpenDetail = ::openDetail)
@@ -186,6 +202,18 @@ fun PureCopyRoot() {
                         pathWord = args.pathWord,
                         onBack = { navController.popBackStack() },
                         onOpenReader = ::openReader,
+                        onOpenTag = ::openTag,
+                    )
+                }
+                composable<TagWorksRoute> { entry ->
+                    val args = entry.toRoute<TagWorksRoute>()
+                    val type = runCatching { ContentType.valueOf(args.contentType) }.getOrDefault(ContentType.MANGA)
+                    TagWorksScreen(
+                        contentType = type,
+                        tagPathWord = args.tagPathWord,
+                        tagLabel = args.label,
+                        onBack = { navController.popBackStack() },
+                        onOpenDetail = ::openDetail,
                     )
                 }
                 composable<MangaReaderRoute> { entry ->

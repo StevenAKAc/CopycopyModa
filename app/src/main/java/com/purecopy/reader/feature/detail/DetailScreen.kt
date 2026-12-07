@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -82,6 +84,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.delay
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.derivedStateOf
 
 data class DetailUiState(
     val isLoading: Boolean = true,
@@ -222,6 +234,18 @@ class DetailViewModel @Inject constructor(
         }
     }
 
+    /**
+     * 长按拖动批量选择（双向）：[base] 是手势开始前已选中的集合，
+     * [range] 是锚点到当前手指位置的区间。往回拖时区间收缩，超出部分自然取消选中。
+     */
+    fun applyDragSelection(base: Set<String>, range: Set<String>, subtract: Boolean = false) {
+        val next = DragSelection.next(base, range, subtract)
+        _uiState.update {
+            if (it.downloadMode && it.selectedForDownload == next) it
+            else it.copy(downloadMode = true, selectedForDownload = next)
+        }
+    }
+
     fun selectAllForDownload() {
         _uiState.update { cur ->
             val all = cur.chapters.map { it.id }.toSet()
@@ -259,6 +283,7 @@ fun DetailScreen(
     pathWord: String,
     onBack: () -> Unit,
     onOpenReader: (ContentType, String, String, String, String) -> Unit,
+    onOpenTag: (ContentType, String, String) -> Unit,
     viewModel: DetailViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -291,7 +316,11 @@ fun DetailScreen(
                 },
                 title = {
                     Text(
-                        text = if (state.downloadMode) "已选 ${state.selectedForDownload.size} 话" else state.detail?.title.orEmpty(),
+                        text = if (state.downloadMode) {
+                            "已选 ${state.selectedForDownload.size} 话（长按拖动可连续选择）"
+                        } else {
+                            state.detail?.title.orEmpty()
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -342,14 +371,105 @@ fun DetailScreen(
             }
             state.detail != null -> {
                 val detail = state.detail!!
+                val gridState = rememberLazyGridState()
+                var dragPointer by remember { mutableStateOf<Offset?>(null) }
+                var dragAnchorId by remember { mutableStateOf<String?>(null) }
+                var dragBase by remember { mutableStateOf<Set<String>>(emptySet()) }
+                var dragSubtract by remember { mutableStateOf(false) }
+                var lastHitId by remember { mutableStateOf<String?>(null) }
+                val context = LocalContext.current
+                var budget by remember { mutableStateOf(ScrollBudgetResolver.resolve(context)) }
+                val chapterIds = remember(displayedChapters) { displayedChapters.map { it.id } }
+
+                // 区间选择：锚点 -> 当前；往回拖时区间收缩，之前多选的会自动取消
+                fun selectRangeTo(hitId: String) {
+                    if (hitId == lastHitId) return
+                    lastHitId = hitId
+                    val anchor = dragAnchorId
+                    if (anchor == null) {
+                        dragAnchorId = hitId
+                        viewModel.applyDragSelection(dragBase, setOf(hitId), dragSubtract)
+                        return
+                    }
+                    val from = chapterIds.indexOf(anchor)
+                    val to = chapterIds.indexOf(hitId)
+                    if (from < 0 || to < 0) {
+                        viewModel.applyDragSelection(dragBase, setOf(hitId), dragSubtract)
+                        return
+                    }
+                    val lo = minOf(from, to)
+                    val hi = maxOf(from, to)
+                    viewModel.applyDragSelection(dragBase, chapterIds.subList(lo, hi + 1).toSet(), dragSubtract)
+                }
+                val edgePx = with(LocalDensity.current) { 96.dp.toPx() }
+                // 长按后拖动即可连续勾选章节（类似相册多选），到达上下边缘时自动滚动
+                LaunchedEffect(dragPointer != null) {
+                    var edgeSince = 0L
+                    while (dragPointer != null) {
+                        val pointer = dragPointer ?: break
+                        val viewportHeight = gridState.layoutInfo.viewportSize.height
+                        val atTop = pointer.y < edgePx
+                        val atBottom = pointer.y > viewportHeight - edgePx
+                        if (atTop || atBottom) {
+                            // 在边缘停留越久滚得越快，直到上限（快速翻阅长目录用）
+                            val now = System.currentTimeMillis()
+                            if (edgeSince == 0L) edgeSince = now
+                            val heldSeconds = (now - edgeSince) / 1000f
+                            val step = DragScrollSpeed.step(heldSeconds, budget.maxFactor)
+                            gridState.scrollBy(if (atTop) -step else step)
+                            chapterKeyAt(pointer, gridState)?.let { selectRangeTo(it) }
+                            delay(budget.frameMillis)
+                        } else {
+                            edgeSince = 0L
+                            delay(budget.frameMillis * 2)
+                        }
+                    }
+                }
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Adaptive(minSize = 104.dp),
                     contentPadding = PaddingValues(16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding),
+                        .padding(innerPadding)
+                        .pointerInput(displayedChapters) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { position ->
+                                    dragPointer = position
+                                    dragAnchorId = null
+                                    lastHitId = null
+                                    // 全部已选中时，从已选中的章节开始拖改为「往回剔除」，
+                                    // 否则 base 已包含全部，拖动看起来毫无反应
+                                    val hit = chapterKeyAt(position, gridState)
+                                    val allSelected = chapterIds.isNotEmpty() &&
+                                        chapterIds.all { it in state.selectedForDownload }
+                                    dragSubtract = allSelected && hit != null &&
+                                        hit in state.selectedForDownload
+                                    dragBase = state.selectedForDownload
+                                    budget = ScrollBudgetResolver.resolve(context)
+                                    hit?.let { selectRangeTo(it) }
+                                },
+                                onDrag = { change, _ ->
+                                    dragPointer = change.position
+                                    chapterKeyAt(change.position, gridState)?.let { selectRangeTo(it) }
+                                    change.consume()
+                                },
+                                onDragEnd = {
+                                    dragPointer = null
+                                    dragAnchorId = null
+                                    lastHitId = null
+                                    dragSubtract = false
+                                },
+                                onDragCancel = {
+                                    dragPointer = null
+                                    dragAnchorId = null
+                                    lastHitId = null
+                                    dragSubtract = false
+                                },
+                            )
+                        },
                 ) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Column {
@@ -459,10 +579,32 @@ fun DetailScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    detail.themes.take(10).forEach { tag ->
-                                        AssistChip(onClick = {}, label = { Text(tag.name) })
+                                    // Issue #9: tapping a tag jumps straight into a
+                                    // tag-filtered result list for the same content type.
+                                    detail.themes.take(14).forEach { tag ->
+                                        AssistChip(
+                                            onClick = {
+                                                if (tag.pathWord.isNotBlank()) {
+                                                    onOpenTag(detail.contentType, tag.pathWord, tag.name)
+                                                }
+                                            },
+                                            label = { Text(tag.name) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Tag,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                            },
+                                        )
                                     }
                                 }
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "点击标签可按该标签搜索同类作品",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
 
                             Spacer(Modifier.height(12.dp))
@@ -510,9 +652,17 @@ fun DetailScreen(
                         }
                     } else {
                         items(displayedChapters, key = { it.id }) { chapter ->
-                            val isSelected = chapter.id in state.selectedForDownload
-                            val isDownloaded = chapter.id in state.downloadedIds
-                            val isLastRead = chapter.id == state.lastReadChapterId
+                            // 每个卡片只订阅自己的那几个布尔值，拖动批量选择时
+                            // 不会因为整份 uiState 变化而让所有可见项一起重组
+                            val isSelected by remember(chapter.id) {
+                                derivedStateOf { chapter.id in state.selectedForDownload }
+                            }
+                            val isDownloaded by remember(chapter.id) {
+                                derivedStateOf { chapter.id in state.downloadedIds }
+                            }
+                            val isLastRead by remember(chapter.id) {
+                                derivedStateOf { chapter.id == state.lastReadChapterId }
+                            }
                             OutlinedCard(
                                 onClick = {
                                     if (state.downloadMode) {
@@ -562,3 +712,12 @@ fun DetailScreen(
         }
     }
 }
+
+
+
+/** 找出坐标落在哪个章节卡片上；返回 key（即章节 id），空白处/表头返回 null。 */
+private fun chapterKeyAt(offset: Offset, state: LazyGridState): String? =
+    state.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+        offset.y >= item.offset.y && offset.y <= item.offset.y + item.size.height &&
+            offset.x >= item.offset.x && offset.x <= item.offset.x + item.size.width
+    }?.key as? String

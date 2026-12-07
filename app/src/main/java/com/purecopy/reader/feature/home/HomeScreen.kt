@@ -179,7 +179,7 @@ fun HomeScreen(
                 },
                 actions = {
                     IconButton(onClick = { onOpenSearch(state.contentType) }) {
-                        Icon(Icons.Rounded.Search, contentDescription = "搜索")
+                        Icon(Icons.Rounded.Search, contentDescription = "网络搜索")
                     }
                 },
             )

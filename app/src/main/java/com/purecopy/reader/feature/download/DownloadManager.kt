@@ -29,8 +29,45 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.Request
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/**
+ * Local file-system layout for offline content:
+ *
+ * ```
+ * downloads/
+ * └── manga | novel /            <- content type
+ *     └── <作品名>/               <- level 1: the work itself (issue #1)
+ *         ├── <章节名>/           <- level 2: everything that belongs to a chapter
+ *         │   ├── page_0.img
+ *         │   └── meta.json
+ *         └── <章节名>/
+ * ```
+ *
+ * The absolute chapter directory is persisted in [DownloadTaskEntity.localDir], so
+ * readers keep working even when the layout or the on-disk names change.
+ */
+object DownloadPaths {
+    private val illegal = Regex("""[\\/:*?"<>|\u0000-\u001F]""")
+
+    fun safeName(raw: String, fallback: String = "未命名", maxLength: Int = 60): String {
+        val cleaned = illegal.replace(raw, "_")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .trimEnd('.')
+        val trimmed = if (cleaned.length > maxLength) cleaned.take(maxLength).trim() else cleaned
+        return trimmed.ifBlank { fallback }
+    }
+
+    fun workDir(root: File, type: ContentType, workTitle: String, pathWord: String): File {
+        val bucket = type.name.lowercase()
+        // Keep pathWord as a fallback so two works sharing a title never collide.
+        val name = safeName(workTitle, pathWord)
+        return File(File(root, bucket), name)
+    }
+}
 
 @Singleton
 class DownloadManager @Inject constructor(
@@ -45,15 +82,18 @@ class DownloadManager @Inject constructor(
 
     suspend fun enqueueChapters(detail: WorkDetail, chapters: List<ChapterItem>) {
         val wm = WorkManager.getInstance(context)
+        val workDir = DownloadPaths.workDir(
+            libraryRepository.getDownloadRootDir(),
+            detail.contentType,
+            detail.title,
+            detail.pathWord,
+        )
         for (chapter in chapters) {
             val taskId = "${detail.sourceId}:${detail.contentType.name}:${detail.pathWord}:${chapter.id}"
             val existing = dao.getById(taskId)
             if (existing?.status == "COMPLETED") continue
 
-            val dir = File(
-                libraryRepository.getDownloadRootDir(),
-                "${detail.contentType.name.lowercase()}/${detail.pathWord}/${chapter.id}",
-            )
+            val dir = resolveChapterDir(workDir, chapter, existing)
             dao.upsert(
                 DownloadTaskEntity(
                     taskId = taskId,
@@ -69,31 +109,52 @@ class DownloadManager @Inject constructor(
                 )
             )
 
-            val request = OneTimeWorkRequestBuilder<ChapterDownloadWorker>()
-                .setConstraints(
-                    Constraints.Builder()
-                        .setRequiredNetworkType(NetworkType.CONNECTED)
-                        .build()
-                )
-                .setInputData(workDataOf("taskId" to taskId))
-                .addTag(taskId)
-                .build()
+            wm.enqueueUniqueWork(taskId, ExistingWorkPolicy.REPLACE, buildRequest(taskId))
+        }
+    }
 
-            wm.enqueueUniqueWork(taskId, ExistingWorkPolicy.REPLACE, request)
+    /**
+     * A chapter folder is named after the chapter; if another chapter of the same work
+     * already owns that exact folder we suffix the id so nothing is overwritten.
+     */
+    private suspend fun resolveChapterDir(
+        workDir: File,
+        chapter: ChapterItem,
+        existing: DownloadTaskEntity?,
+    ): File {
+        if (existing != null && existing.localDir.isNotBlank()) return File(existing.localDir)
+        val base = DownloadPaths.safeName(chapter.name, chapter.id)
+        val candidate = File(workDir, base)
+        val owner = dao.getByDir(candidate.absolutePath)
+        return if (owner != null && owner.chapterId != chapter.id) {
+            File(workDir, "${base}_${chapter.id.takeLast(6)}")
+        } else {
+            candidate
         }
     }
 
     suspend fun retryTask(task: DownloadTaskEntity) {
-        val wm = WorkManager.getInstance(context)
         dao.upsert(task.copy(status = "QUEUED", errorMessage = "", updatedAt = System.currentTimeMillis()))
-        val request = OneTimeWorkRequestBuilder<ChapterDownloadWorker>()
-            .setConstraints(
-                Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-            )
-            .setInputData(workDataOf("taskId" to task.taskId))
-            .addTag(task.taskId)
-            .build()
-        wm.enqueueUniqueWork(task.taskId, ExistingWorkPolicy.REPLACE, request)
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            task.taskId,
+            ExistingWorkPolicy.REPLACE,
+            buildRequest(task.taskId),
+        )
+    }
+
+    /**
+     * Issue #2: re-queue every task that stopped because of a network problem.
+     * Returns how many tasks were re-queued.
+     */
+    suspend fun retryAllFailed(): Int {
+        val failed = dao.getFailed()
+        if (failed.isEmpty()) return 0
+        val wm = WorkManager.getInstance(context)
+        failed.forEach { task ->
+            dao.upsert(task.copy(status = "QUEUED", errorMessage = "", updatedAt = System.currentTimeMillis()))
+            wm.enqueueUniqueWork(task.taskId, ExistingWorkPolicy.REPLACE, buildRequest(task.taskId))
+        }
+        return failed.size
     }
 
     suspend fun cancelAndDelete(task: DownloadTaskEntity) {
@@ -104,6 +165,23 @@ class DownloadManager @Inject constructor(
         dao.deleteById(task.taskId)
     }
 
+    /** Deletes a whole work: every chapter folder plus its records. */
+    suspend fun deleteWork(tasks: List<DownloadTaskEntity>) {
+        if (tasks.isEmpty()) return
+        val wm = WorkManager.getInstance(context)
+        tasks.forEach { task ->
+            wm.cancelUniqueWork(task.taskId)
+            if (task.localDir.isNotBlank()) {
+                runCatching { File(task.localDir).deleteRecursively() }
+            }
+            dao.deleteById(task.taskId)
+        }
+        // Drop the now-empty level-1 work folder as well.
+        tasks.firstOrNull()?.localDir?.takeIf { it.isNotBlank() }?.let { dir ->
+            runCatching { File(dir).parentFile?.delete() }
+        }
+    }
+
     suspend fun clearAllDownloads() {
         WorkManager.getInstance(context).cancelAllWork()
         runCatching { libraryRepository.getDownloadRootDir().deleteRecursively() }
@@ -111,10 +189,46 @@ class DownloadManager @Inject constructor(
         dao.clearAll()
     }
 
-    fun computeTotalStorageBytes(): Long {
+    suspend fun computeTotalStorageBytes(): Long = withContext(Dispatchers.IO) {
         val root = libraryRepository.getDownloadRootDir()
-        return root.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        root.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
+
+    /**
+     * Size of a single chapter folder, memoised on the task's [DownloadTaskEntity.updatedAt]
+     * stamp. Without the cache every Room emission (i.e. every few downloaded pages)
+     * re-walked the entire download tree and made the list stutter (issue #4).
+     */
+    fun dirSize(dirPath: String, stamp: Long): Long {
+        if (dirPath.isBlank()) return 0L
+        val cached = sizeCache[dirPath]
+        if (cached != null && cached.stamp == stamp) return cached.bytes
+        val dir = File(dirPath)
+        val bytes = runCatching {
+            if (dir.isDirectory) dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } else 0L
+        }.getOrDefault(0L)
+        sizeCache[dirPath] = SizeEntry(stamp, bytes)
+        return bytes
+    }
+
+    /** Total footprint of the given tasks, using the memoised per-directory sizes. */
+    suspend fun computeAllocationBytes(tasks: List<DownloadTaskEntity>): Long =
+        withContext(Dispatchers.IO) {
+            tasks.sumOf { dirSize(it.localDir, it.updatedAt) }
+        }
+
+    fun getDownloadRootDir(): File = libraryRepository.getDownloadRootDir()
+
+    private data class SizeEntry(val stamp: Long, val bytes: Long)
+
+    private val sizeCache = ConcurrentHashMap<String, SizeEntry>()
+
+    private fun buildRequest(taskId: String) =
+        OneTimeWorkRequestBuilder<ChapterDownloadWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setInputData(workDataOf("taskId" to taskId))
+            .addTag(taskId)
+            .build()
 }
 
 @HiltWorker
@@ -175,14 +289,18 @@ class ChapterDownloadWorker @AssistedInject constructor(
             if (!outFile.exists() || outFile.length() == 0L) {
                 downloadUrlToFile(page.imageUrl, outFile)
             }
-            dao.upsert(
-                task.copy(
-                    status = "DOWNLOADING",
-                    totalCount = total,
-                    downloadedCount = idx + 1,
-                    updatedAt = System.currentTimeMillis(),
+            // Progress is written at most every [PROGRESS_STEP] pages: the old code hit
+            // the database for every single page, which made the download page stutter.
+            if (shouldReport(idx, total)) {
+                dao.upsert(
+                    task.copy(
+                        status = "DOWNLOADING",
+                        totalCount = total,
+                        downloadedCount = idx + 1,
+                        updatedAt = System.currentTimeMillis(),
+                    )
                 )
-            )
+            }
             page.copy(localPath = outFile.absolutePath)
         }
 
@@ -208,14 +326,16 @@ class ChapterDownloadWorker @AssistedInject constructor(
                     outFile.absolutePath
                 }.getOrNull()
                 done++
-                dao.upsert(
-                    task.copy(
-                        status = "DOWNLOADING",
-                        totalCount = total,
-                        downloadedCount = done,
-                        updatedAt = System.currentTimeMillis(),
+                if (shouldReport(done, total)) {
+                    dao.upsert(
+                        task.copy(
+                            status = "DOWNLOADING",
+                            totalCount = total,
+                            downloadedCount = done,
+                            updatedAt = System.currentTimeMillis(),
+                        )
                     )
-                )
+                }
                 block.copy(localPath = localPath)
             } else {
                 block
@@ -227,6 +347,9 @@ class ChapterDownloadWorker @AssistedInject constructor(
         )
     }
 
+    private fun shouldReport(index: Int, total: Int): Boolean =
+        index == 0 || index >= total - 1 || (index + 1) % PROGRESS_STEP == 0
+
     private fun downloadUrlToFile(url: String, outFile: File) {
         val req = Request.Builder().url(url).get().build()
         clientManager.contentClient.newCall(req).execute().use { resp ->
@@ -234,5 +357,9 @@ class ChapterDownloadWorker @AssistedInject constructor(
             val bytes = resp.body?.bytes() ?: error("Empty body")
             outFile.writeBytes(bytes)
         }
+    }
+
+    private companion object {
+        const val PROGRESS_STEP = 5
     }
 }

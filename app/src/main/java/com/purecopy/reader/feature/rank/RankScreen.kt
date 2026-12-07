@@ -48,6 +48,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Search
 
 data class RankUiState(
     val contentType: ContentType = ContentType.MANGA,
@@ -138,6 +142,7 @@ class RankViewModel @Inject constructor(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RankScreen(
+    onOpenSearch: (ContentType) -> Unit,
     onOpenDetail: (ContentType, String) -> Unit,
     viewModel: RankViewModel = hiltViewModel(),
 ) {
@@ -164,6 +169,11 @@ fun RankScreen(
                         selected = state.contentType,
                         onSelect = viewModel::selectType,
                     )
+                },
+                actions = {
+                    IconButton(onClick = { onOpenSearch(state.contentType) }) {
+                        Icon(Icons.Rounded.Search, contentDescription = "网络搜索")
+                    }
                 },
             )
         },

@@ -3,6 +3,8 @@ package com.purecopy.reader.data.repository
 import android.content.Context
 import com.purecopy.reader.core.database.BookshelfDao
 import com.purecopy.reader.core.database.BookshelfEntity
+import com.purecopy.reader.core.database.BookshelfFolderDao
+import com.purecopy.reader.core.database.BookshelfFolderEntity
 import com.purecopy.reader.core.database.DownloadTaskDao
 import com.purecopy.reader.core.database.ReadingHistoryDao
 import com.purecopy.reader.core.database.ReadingHistoryEntity
@@ -31,6 +33,7 @@ data class UpdateCheckSummary(
 class LibraryRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val bookshelfDao: BookshelfDao,
+    private val folderDao: BookshelfFolderDao,
     private val historyDao: ReadingHistoryDao,
     private val downloadTaskDao: DownloadTaskDao,
     private val source: ContentSource,
@@ -46,6 +49,41 @@ class LibraryRepository @Inject constructor(
 
     fun observeIsCollected(type: ContentType, pathWord: String): Flow<Boolean> =
         bookshelfDao.observeIsCollected(source.sourceId, type.name, pathWord)
+
+    fun observeFolders(type: ContentType): Flow<List<BookshelfFolderEntity>> =
+        folderDao.observeByType(type.name)
+
+    suspend fun createFolder(type: ContentType, name: String): BookshelfFolderEntity {
+        val clean = name.trim().ifBlank { "新建文件夹" }
+        val existing = folderDao.getByType(type.name)
+        if (existing.any { it.name == clean }) {
+            throw IllegalStateException("已存在同名文件夹")
+        }
+        val folder = BookshelfFolderEntity(
+            id = "folder_${System.currentTimeMillis()}_${(1000..9999).random()}",
+            name = clean,
+            contentType = type.name,
+            sortOrder = (existing.maxOfOrNull { it.sortOrder } ?: 0) + 1,
+        )
+        folderDao.upsert(folder)
+        return folder
+    }
+
+    suspend fun renameFolder(folder: BookshelfFolderEntity, name: String) {
+        val clean = name.trim()
+        if (clean.isBlank()) return
+        folderDao.rename(folder.id, clean)
+    }
+
+    /** Deleting a folder keeps the books: they simply return to the shelf root. */
+    suspend fun deleteFolder(folder: BookshelfFolderEntity) {
+        bookshelfDao.clearFolder(folder.id)
+        folderDao.deleteById(folder.id)
+    }
+
+    suspend fun moveToFolder(item: BookshelfEntity, folderId: String) {
+        bookshelfDao.setFolder(item.sourceId, item.contentType, item.pathWord, folderId)
+    }
 
     suspend fun getBookshelfItem(type: ContentType, pathWord: String): BookshelfEntity? =
         bookshelfDao.getItem(source.sourceId, type.name, pathWord)
@@ -75,6 +113,7 @@ class LibraryRepository @Inject constructor(
                     remoteLatestChapterId = detail.lastChapterId.orEmpty(),
                     remoteLatestChapterName = detail.lastChapterName.orEmpty(),
                     hasUpdate = false,
+                    lastReadAt = history?.readAt ?: System.currentTimeMillis(),
                 )
             )
             true

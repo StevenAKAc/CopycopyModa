@@ -10,6 +10,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -52,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -61,6 +67,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,11 +79,14 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -534,18 +544,43 @@ fun MangaReaderScreen(
             }
             activeChapter != null -> {
                 if (settings.mangaReadMode == MangaReadMode.WEBTOON) {
-                    var stripScale by remember { mutableFloatStateOf(1f) }
+                    // issue #6：条漫模式支持双指缩放，放大后可用单指拖动查看局部
+                    val stripZoom = remember { MangaZoomState() }
+                    var stripViewport by remember { mutableStateOf(IntSize.Zero) }
+                    // 只在“是否放大”翻转时重组列表，缩放过程本身走 draw 阶段
+                    val stripZoomed by remember { derivedStateOf { stripZoom.isZoomed() } }
                     LazyColumn(
                         state = listState,
+                        userScrollEnabled = !stripZoomed,
                         modifier = Modifier
                             .fillMaxSize()
+                            .onSizeChanged { stripViewport = it }
+                            .webtoonZoomGestures(
+                                state = stripZoom,
+                                content = { Offset(stripViewport.width.toFloat(), stripViewport.height.toFloat()) },
+                                viewport = { stripViewport },
+                            )
                             .pointerInput(Unit) {
                                 detectTapGestures(
                                     onTap = { showControls = !showControls },
-                                    onDoubleTap = { stripScale = if (stripScale > 1.2f) 1f else 2f },
+                                    onDoubleTap = { tap ->
+                                        stripZoom.doubleTap(
+                                            focal = tap,
+                                            viewport = stripViewport,
+                                            content = Offset(
+                                                stripViewport.width.toFloat(),
+                                                stripViewport.height.toFloat(),
+                                            ),
+                                        )
+                                    },
                                 )
                             }
-                            .graphicsLayer(scaleX = stripScale, scaleY = stripScale),
+                            .graphicsLayer {
+                                scaleX = stripZoom.scale
+                                scaleY = stripZoom.scale
+                                translationX = stripZoom.offset.x
+                                translationY = stripZoom.offset.y
+                            },
                     ) {
                         items(webtoonRows, key = { it.rowKey }) { row ->
                             when (row) {
@@ -860,35 +895,34 @@ private fun ZoomableMangaPage(
     onTapCenter: () -> Unit,
     onTapRight: () -> Unit,
 ) {
-    var scale by remember(page.index) { mutableFloatStateOf(1f) }
-    var offset by remember(page.index) { mutableStateOf(Offset.Zero) }
+    val zoom = remember(page.index) { MangaZoomState() }
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
+    var intrinsicSize by remember(page.index) { mutableStateOf<IntSize?>(null) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(page.index) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val nextScale = (scale * zoom).coerceIn(1f, 4f)
-                    scale = nextScale
-                    offset = if (nextScale > 1f) {
-                        Offset(
-                            x = (offset.x + pan.x).coerceIn(-600f, 600f),
-                            y = (offset.y + pan.y).coerceIn(-900f, 900f),
-                        )
-                    } else {
-                        Offset.Zero
-                    }
+            .onSizeChanged { viewport = it }
+            // 视口/图片尺寸变化时重建手势，保证平移边界用的是真实尺寸而不是固定常数
+            .pointerInput(page.index, viewport, intrinsicSize) {
+                detectTransformGestures { centroid, pan, zoomChange, _ ->
+                    zoom.applyGesture(
+                        centroid = centroid,
+                        pan = pan,
+                        zoomChange = zoomChange,
+                        viewport = viewport,
+                        content = fitContentSize(intrinsicSize, viewport),
+                    )
                 }
             }
-            .pointerInput(page.index) {
+            .pointerInput(page.index, viewport, intrinsicSize) {
                 detectTapGestures(
-                    onDoubleTap = {
-                        if (scale > 1.2f) {
-                            scale = 1f
-                            offset = Offset.Zero
-                        } else {
-                            scale = 2.4f
-                        }
+                    onDoubleTap = { tap ->
+                        zoom.doubleTap(
+                            focal = tap,
+                            viewport = viewport,
+                            content = fitContentSize(intrinsicSize, viewport),
+                        )
                     },
                     onTap = { tapOffset ->
                         val w = size.width.toFloat().coerceAtLeast(1f)
@@ -906,14 +940,15 @@ private fun ZoomableMangaPage(
         MangaPageImage(
             page = page,
             contentScale = ContentScale.Fit,
+            onImageSize = { intrinsicSize = it },
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer(
-                    scaleX = scale,
-                    scaleY = scale,
-                    translationX = offset.x,
-                    translationY = offset.y,
-                ),
+                .graphicsLayer {
+                    scaleX = zoom.scale
+                    scaleY = zoom.scale
+                    translationX = zoom.offset.x
+                    translationY = zoom.offset.y
+                },
         )
     }
 }
@@ -923,6 +958,7 @@ private fun MangaPageImage(
     page: MangaPage,
     contentScale: ContentScale,
     modifier: Modifier = Modifier,
+    onImageSize: ((IntSize) -> Unit)? = null,
 ) {
     val model: Any = remember(page.localPath, page.imageUrl) {
         page.localPath?.let { File(it) } ?: page.imageUrl
@@ -932,6 +968,10 @@ private fun MangaPageImage(
         contentDescription = "第 ${page.index + 1} 页",
         contentScale = contentScale,
         modifier = modifier,
+        onSuccess = { success ->
+            val image = success.result.image
+            onImageSize?.invoke(IntSize(image.width, image.height))
+        },
         loading = {
             Box(
                 modifier = Modifier
@@ -1009,4 +1049,137 @@ private fun SettingSwitchRow(
         Text(label, style = MaterialTheme.typography.bodyMedium)
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
+}
+
+/**
+ * 阅读器共用的缩放/平移状态（issue #6）。
+ *
+ * 约定：缩放以视口中心为原点（Compose graphicsLayer 默认 transformOrigin = 中心），
+ * 因此 [offset] 是相对中心点的平移量；捏合时按双指中心做锚点补偿，内容不会往中间跳。
+ */
+@Stable
+private class MangaZoomState {
+    var scale by mutableFloatStateOf(1f)
+        private set
+    var offset by mutableStateOf(Offset.Zero)
+        private set
+
+    fun reset() {
+        scale = 1f
+        offset = Offset.Zero
+    }
+
+    fun isZoomed(): Boolean = scale > 1.001f
+
+    /**
+     * @param centroid 双指中心（视口坐标）
+     * @param content 内容在 1x 下的实际显示尺寸，用于计算合理的平移边界
+     */
+    fun applyGesture(
+        centroid: Offset,
+        pan: Offset,
+        zoomChange: Float,
+        viewport: IntSize,
+        content: Offset,
+    ) {
+        if (viewport.width <= 0 || viewport.height <= 0) return
+        val next = (scale * zoomChange).coerceIn(MIN_ZOOM, MAX_ZOOM)
+        if (next <= 1f) {
+            reset()
+            return
+        }
+        val center = Offset(viewport.width / 2f, viewport.height / 2f)
+        val k = next / scale
+        val anchored = if (zoomChange == 1f) {
+            offset
+        } else {
+            (centroid - center) * (1f - k) + offset * k
+        }
+        scale = next
+        offset = clamp(anchored + pan, next, viewport, content)
+    }
+
+    fun panBy(pan: Offset, viewport: IntSize, content: Offset) {
+        if (!isZoomed()) return
+        offset = clamp(offset + pan, scale, viewport, content)
+    }
+
+    /** 双击缩放：以点击位置为锚点放大，再次双击复位。 */
+    fun doubleTap(focal: Offset, viewport: IntSize, content: Offset) {
+        if (isZoomed()) {
+            reset()
+            return
+        }
+        val next = 2.4f
+        val center = Offset(viewport.width / 2f, viewport.height / 2f)
+        scale = next
+        offset = clamp((focal - center) * (1f - next), next, viewport, content)
+    }
+
+    private fun clamp(t: Offset, s: Float, viewport: IntSize, content: Offset): Offset {
+        val vw = viewport.width.toFloat()
+        val vh = viewport.height.toFloat()
+        // 放大后内容超出视口的部分才是可平移范围；未超出时居中不动
+        val maxX = ((content.x * s - vw) / 2f).coerceAtLeast(0f)
+        val maxY = ((content.y * s - vh) / 2f).coerceAtLeast(0f)
+        return Offset(t.x.coerceIn(-maxX, maxX), t.y.coerceIn(-maxY, maxY))
+    }
+
+    companion object {
+        const val MIN_ZOOM = 1f
+        const val MAX_ZOOM = 5f
+    }
+}
+
+/**
+ * 条漫竖滑模式的捏合手势。
+ *
+ * 在 [PointerEventPass.Initial] 阶段拦截：优先级高于 LazyColumn 自身的滚动，
+ * 双指时消费事件做缩放；只有放大状态下的单指拖动才转为平移（未放大时让列表正常滚动）。
+ * 没有位移时不会消费事件，所以单击/双击仍能被 detectTapGestures 识别。
+ */
+private fun Modifier.webtoonZoomGestures(
+    state: MangaZoomState,
+    content: () -> Offset,
+    viewport: () -> IntSize,
+): Modifier = pointerInput(state) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        var pinching = false
+        do {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val pressed = event.changes.count { it.pressed }
+            when {
+                pressed >= 2 -> {
+                    pinching = true
+                    val zoomChange = event.calculateZoom()
+                    val pan = event.calculatePan()
+                    val centroid = event.calculateCentroid(useCurrent = false)
+                    if (zoomChange != 1f || pan != Offset.Zero) {
+                        state.applyGesture(centroid, pan, zoomChange, viewport(), content())
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+                // 双指抬起一指后继续拖动，或已放大时用单指平移
+                pressed == 1 && (pinching || state.isZoomed()) -> {
+                    val pan = event.calculatePan()
+                    if (pan != Offset.Zero) {
+                        state.panBy(pan, viewport(), content())
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            }
+        } while (event.changes.any { it.pressed })
+    }
+}
+
+/** 以 ContentScale.Fit 方式显示时，图片在视口内的实际尺寸。 */
+private fun fitContentSize(intrinsic: IntSize?, viewport: IntSize): Offset {
+    val vw = viewport.width.toFloat()
+    val vh = viewport.height.toFloat()
+    if (intrinsic == null || intrinsic.width <= 0 || intrinsic.height <= 0 || vw <= 0f || vh <= 0f) {
+        return Offset(vw, vh)
+    }
+    val factor = minOf(vw / intrinsic.width, vh / intrinsic.height)
+    return Offset(intrinsic.width * factor, intrinsic.height * factor)
 }

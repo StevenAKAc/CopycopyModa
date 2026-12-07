@@ -1,24 +1,35 @@
 <p align="center">
-  <img src="docs/icon.png" width="120" height="120" alt="CopyCopy Icon" />
+  <img src="docs/icon.png" width="120" height="120" alt="CopycopyModa Icon" />
 </p>
 
-<h1 align="center">CopyCopy</h1>
+<h1 align="center">CopycopyModa</h1>
 
 <p align="center">
-  一款轻量、纯净无广告的 Android 原生漫画 & 轻小说阅读器（基于 Kotlin + Jetpack Compose + Material 3）
+  一款轻量、纯净无广告的 Android 原生漫画 & 轻小说阅读器（Kotlin + Jetpack Compose + Material 3）
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Android%208.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.0-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin 2.0" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose%20M3-4285F4?logo=jetpackcompose&logoColor=white" alt="Compose M3" />
-  <img src="https://img.shields.io/badge/Version-v1.0.0-blue" alt="v1.0.0" />
+  <img src="https://img.shields.io/badge/Version-v1.1.2-blue" alt="v1.1.2" />
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License" />
 </p>
 
 ---
 
+> **关于本仓库**
+>
+> CopycopyModa 是 [sui1559/Copycopy](https://github.com/sui1559/Copycopy) 的个人 Fork，在原作者 v1.0.0 基础上做了大量体验修复与功能增强。
+> 本仓库沿用上游源码结构，但使用**独立包名** `com.stevenakac.copycopymoda` 与**独立签名**，可与原版共存安装，互不覆盖数据。
+>
+> 上游项目：<https://github.com/sui1559/Copycopy> · 本 Fork：<https://github.com/StevenAKAc/CopycopyModa>
+
+---
+
 ## 核心特性
+
+> 以下为项目整体能力，带「＋」的条目是本 Fork 新增或重做的部分。
 
 - **纯净无广告**：彻底去除开屏广告、信息流广告与冗余弹窗，采用「首页 / 分类 / 排行 / 书架 / 我的」经典五栏结构与 Material 3 动态取色/深色模式。
 - **漫画 + 轻小说双支持**：顶部一键切换漫画与轻小说；首页支持横屏人物轮播、板块折叠收起与「更多」无限分页浏览。
@@ -27,10 +38,32 @@
   - 内置**网络工具箱**：自定义 API/网页域名、大陆/海外 CDN 线路切换、HTTP/SOCKS5 代理、IPv4 优先 + 可选 DoH、一键节点测速与无广告 WebView 兜底。
 - **漫画全能阅读器**：支持条漫竖滑（**下滑自动无缝衔接下一话**）、左到右翻页、日漫右到左翻页、双指与双击缩放、N+3 图片预加载、音量键翻页、站内选话目录与状态角标。
 - **轻小说深度阅读器**：支持上下滚动 / 左右平移 / 覆盖翻页、插图内联渲染与全屏缩放预览、5 套护眼主题、字号/行距/边距调节、导入自定义 `.ttf` 字体与卷内小节目录。
-- **简繁自动转换**：纯 Kotlin 词组优先繁转简引擎，支持书名/简介/目录与轻小说正文一键实时转简体。
+- **简繁自动转换**：纯 Kotlin 繁转简引擎，书名/简介/目录与轻小说正文一键实时转简体。＋ 字库按 OpenCC `TSCharacters` 全量重建（2853 组），并补充常用日文异体字。
 - **本地书架、追更、离线与同步**：
   - 免登录即可本地收藏与记录进度，也支持可选登录拷贝账号一键导入官方收藏夹。
   - 支持书架下拉限流追更检查（红点提醒）、WorkManager 后台批量离线下载（断网可读），以及本地 JSON 备份与 WebDAV（坚果云 / Alist / Nextcloud）云端智能合并。
+
+### 本 Fork 的改动（v1.1.0）
+
+| 分类 | 内容 |
+|---|---|
+| **离线导出**＋ | 已下载内容可导出为 **ZIP / EPUB / TXT**；漫画按话打包（默认每 6 话一个文件，导出时可自定义 1–99 话），下载时按卷存的则一卷一文件；文件名形如「作品名 第002话-第007话」 |
+| | EPUB 采用**固定版式**（`rendition:layout=pre-paginated` + 整页 `object-fit: contain`），一张图正好一页，阅读器的「总页数/当前页数」与实际页数一致 |
+| | 导出书籍**自动带上作品封面**（`cover-image` + EPUB2 `meta cover`），书架上可直接辨认 |
+| | 轻小说导出为**单本合并 + 卷/章两级目录**；卷内插图在目录里只保留一条、统一显示为「插图」 |
+| | 支持**默认导出文件夹**：以开关方式记忆目录，开启后导出直接落盘，可随时清除 |
+| **批量选择**＋ | 章节列表支持**长按拖动多选**（类似相册）：拖动经过即选中，**往回拖自动取消** |
+| | 手指停在列表上下边缘会**自动滚动**，停留越久越快（约 2 秒半速、3 秒满速） |
+| | 非省电模式且电量 > 20% 时全速（60fps / 8 倍上限），否则降为约 30fps / 4 倍以省电 |
+| **搜索体验**＋ | 「首页 / 分类 / 排行」三处顶栏均提供**网络搜索**（同一入口、同一页面） |
+| | 「下载管理」提供**本地搜索**，只检索已下载的作品与章节，与网络搜索完全隔离 |
+| | 「书架」保留独立的书架内搜索 |
+| **排序与筛选**＋ | 下载管理：按漫画/轻小说筛选；按最近更新 / 名称 / 占用空间 / 章节数排序，支持**正序 ⇄ 逆序** |
+| | 书架：排序同样支持**正序 ⇄ 逆序**，方向随设置持久化 |
+| **数据健壮性**＋ | 详情页封面在接口缺字段时自动回退（列表封面缓存 + 网页多规则提取），不再出现空白封面 |
+| | Room 数据库 v1→v2 迁移经过实测：覆盖安装后原书架、下载记录、阅读进度全部保留 |
+| | **备份含书架文件夹与阅读器偏好**：本地 JSON 与 WebDAV 备份都会带上文件夹结构、漫画/轻小说阅读器设置与书架排序；恢复后归类与阅读习惯都不会丢（自定义字体等外部文件不纳入） |
+| | 备份文件名带变体后缀（`purecopy_backup_moda.json`），与原版共用同一 WebDAV 目录也不会互相覆盖 |
 
 ---
 
@@ -42,11 +75,19 @@
 
 ```text
 app/src/main/java/com/purecopy/reader/
-├── core/       # 网络工具箱 / Room 数据库 / DataStore / 繁转简引擎 / WebDAV 备份 / 主题组件
+├── core/       # 网络工具箱 / Room 数据库与迁移 / DataStore / 繁转简引擎 / WebDAV 备份 / 主题组件
 ├── domain/     # 领域模型 & ContentSource 多源抽象接口
-├── source/     # CopyManga 双通道协议实现与轻小说文本/插图解析器
+├── source/     # CopyManga 双通道协议、轻小说解析、封面兜底（CoverMemo）
 ├── data/       # 书架、历史、追更与离线优先加载仓库
-└── feature/    # 首页 / 分类 / 排行 / 书架 / 搜索 / 详情 / 漫画阅读器 / 轻小说阅读器 / 下载 / 个人中心
+└── feature/
+    ├── home · category · rank · search · tag    # 首页、分类、排行、搜索、标签
+    ├── detail/                                  # 详情页 + 长按拖动多选（DragScrollSpeed / ScrollBudget）
+    ├── reader/manga · reader/novel              # 漫画、轻小说阅读器
+    ├── download/                                # 离线管理：本地搜索/筛选/排序 + 导出
+    │                                            #   ExportManager / ExportPlanner / EpubTocBuilder
+    │                                            #   NovelSectionSplitter / DownloadListQuery
+    ├── bookshelf/                               # 书架与文件夹（BookshelfOrdering）
+    └── profile/                                 # 个人中心、网络工具箱、备份、离线入口
 ```
 
 ---
@@ -57,15 +98,50 @@ app/src/main/java/com/purecopy/reader/
 - JDK 17
 - Android SDK（`compileSdk = 35`，`minSdk = 26`）
 
+### 签名配置（发布版需要）
+在仓库根目录新建 `keystore.properties`（已被 `.gitignore` 排除，**切勿提交**）：
+
+```properties
+storeFile=/absolute/path/to/your.jks
+storePassword=******
+keyAlias=******
+keyPassword=******
+```
+
+未提供该文件时 `assembleRelease` 仍可构建，但产物未签名。
+
 ### 构建命令
 ```bash
-# 运行单元测试
+# 单元测试（40 个用例）
 ./gradlew testDebugUnitTest
 
-# 构建 Debug APK
+# Debug APK → app/build/outputs/apk/debug/app-debug.apk
 ./gradlew assembleDebug
+
+# Release APK（需签名）→ app/build/outputs/apk/release/app-release.apk
+./gradlew assembleRelease
 ```
-编译产物位于：`app/build/outputs/apk/debug/app-debug.apk`
+
+### 包名与版本
+| 变体 | applicationId | 说明 |
+|---|---|---|
+| release | `com.stevenakac.copycopymoda` | 正式包，与上游 `com.purecopy.reader` 互不冲突 |
+| debug | `com.stevenakac.copycopymoda.debug` | 可同机共存，便于对照测试 |
+
+`versionCode` 采用「主 × 10000 + 次 × 100 + 修订」，当前 `1.1.2 → 10102`。
+
+---
+
+## 变更记录
+
+见 [CHANGELOG.md](CHANGELOG.md)。
+
+---
+
+## 致谢
+
+- 上游项目：[sui1559/Copycopy](https://github.com/sui1559/Copycopy)
+- 繁简字库：[OpenCC](https://github.com/BYVoid/OpenCC) `TSCharacters`
 
 ---
 
