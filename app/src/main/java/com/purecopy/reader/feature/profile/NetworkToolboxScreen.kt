@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.purecopy.reader.core.ui.LocalAppSnackbar
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.datastore.AppSettings
 import com.purecopy.reader.core.datastore.ProxyMode
@@ -151,7 +152,8 @@ fun NetworkToolboxScreen(
 ) {
     val settings by viewModel.settings.collectAsState()
     val uiState by viewModel.uiState.collectAsState()
-    val snackbar = remember { SnackbarHostState() }
+    // 全局横幅（根 Scaffold 持有），切页面不中断倒计时
+    val snackbar = LocalAppSnackbar.current
 
     var apiHost by remember(settings.apiHost) { mutableStateOf(settings.apiHost) }
     var webHost by remember(settings.webHost) { mutableStateOf(settings.webHost) }
@@ -167,13 +169,12 @@ fun NetworkToolboxScreen(
 
     LaunchedEffect(uiState.message) {
         uiState.message?.let {
-            snackbar.showSnackbar(it)
+            snackbar.show(it)
             viewModel.consumeMessage()
         }
     }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 navigationIcon = {

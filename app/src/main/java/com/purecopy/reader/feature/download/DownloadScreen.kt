@@ -71,6 +71,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.purecopy.reader.core.database.DownloadTaskEntity
+import com.purecopy.reader.core.ui.LocalAppSnackbar
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.ui.components.EmptyStateView
 import com.purecopy.reader.domain.model.ContentType
@@ -485,8 +486,19 @@ fun DownloadScreen(
     val exportDefaults by viewModel.exportDefaults.collectAsState()
     var pickingDefaultDir by remember { mutableStateOf(false) }
 
-    val snackbarHostState = remember { SnackbarHostState() }
+    // 全局横幅（根 Scaffold 持有），切页面不中断倒计时
+    val snackbarHostState = LocalAppSnackbar.current
     var expandedKeys by remember { mutableStateOf(setOf<String>()) }
+    // 有任务还在排队/下载中的作品默认展开：否则列表里只看得到一个折叠标题，
+    // 很容易被当成「任务没进列表」（用户反馈的首次下载看不到）。
+    val activeGroupKeys = remember(groups) {
+        groups.filter { g -> g.tasks.any { it.status == "QUEUED" || it.status == "DOWNLOADING" } }
+            .map { it.key }
+            .toSet()
+    }
+    LaunchedEffect(activeGroupKeys) {
+        if (activeGroupKeys.isNotEmpty()) expandedKeys = expandedKeys + activeGroupKeys
+    }
     var showClearConfirm by remember { mutableStateOf(false) }
     var groupPendingDelete by remember { mutableStateOf<DownloadWorkGroup?>(null) }
     var exportTarget by remember { mutableStateOf<DownloadWorkGroup?>(null) }
@@ -495,7 +507,7 @@ fun DownloadScreen(
 
     LaunchedEffect(message) {
         message?.let {
-            snackbarHostState.showSnackbar(it)
+            snackbarHostState.show(it)
             viewModel.consumeMessage()
         }
     }
@@ -529,14 +541,13 @@ fun DownloadScreen(
         runCatching { saveLauncher.launch(intent) }
             .onFailure {
                 viewModel.cancelExport()
-                snackbarHostState.showSnackbar("无法打开文件夹选择对话框")
+                snackbarHostState.show("无法打开文件夹选择对话框")
             }
     }
 
     val totalFailed = groups.sumOf { it.failedCount }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 navigationIcon = {
@@ -549,7 +560,9 @@ fun DownloadScreen(
                         Text("离线下载管理")
                         Text(
                             text = "已占用 ${formatBytes(storageBytes)} · ${groups.size} 部作品 · " +
-                                "${groups.sumOf { it.completedCount }}/${groups.sumOf { it.tasks.size }} 话完成",
+                                "${groups.sumOf { it.completedCount }}/${groups.sumOf { it.tasks.size }} 话完成" +
+                                groups.sumOf { g -> g.tasks.count { it.status == "QUEUED" || it.status == "DOWNLOADING" } }
+                                    .let { if (it > 0) " · $it 话进行中" else "" },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

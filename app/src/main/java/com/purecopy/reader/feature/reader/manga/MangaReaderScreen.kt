@@ -3,12 +3,16 @@ package com.purecopy.reader.feature.reader.manga
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
+import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -81,6 +85,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -94,9 +99,11 @@ import androidx.lifecycle.viewModelScope
 import coil3.SingletonImageLoader
 import coil3.compose.SubcomposeAsyncImage
 import coil3.request.ImageRequest
+import com.purecopy.reader.core.cache.DetailCache
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.datastore.AppSettings
 import com.purecopy.reader.core.datastore.MangaReadMode
+import com.purecopy.reader.core.update.SilentUpdateScheduler
 import com.purecopy.reader.core.ui.components.ErrorRetryView
 import com.purecopy.reader.core.ui.components.LoadingBox
 import com.purecopy.reader.data.repository.LibraryRepository
@@ -188,6 +195,8 @@ class MangaReaderViewModel @Inject constructor(
     private val source: ContentSource,
     private val libraryRepository: LibraryRepository,
     private val prefs: AppPreferencesRepository,
+    private val detailCache: DetailCache,
+    private val silentUpdateScheduler: SilentUpdateScheduler,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(MangaReaderUiState())
@@ -374,10 +383,36 @@ class MangaReaderViewModel @Inject constructor(
     // 记录最后一次写入的内容，退出阅读器时补一次，避免"读到一半直接返回"丢进度
     private var lastChapter: MangaChapterContent? = null
     private var lastPage: Int = 0
+    private var sessionStartedAt: Long = 0L
 
-    /** 退出阅读时调用：把当前进度立即落库。 */
+    /** 进入阅读器时开始计时：用于详情缓存池的「阅读时长权重」。 */
+    fun markSessionStart() {
+        if (sessionStartedAt == 0L) sessionStartedAt = SystemClock.elapsedRealtime()
+        // 阅读期间的后台静默追更（漫画 + 轻小说，错峰执行）
+        silentUpdateScheduler.startSession()
+    }
+
+    /** 退出阅读时调用：把当前进度立即落库，并把阅读时长记进缓存池。 */
     fun flushProgress() {
+        silentUpdateScheduler.stopSession()
+        val startedAt = sessionStartedAt
+        if (startedAt > 0L) {
+            sessionStartedAt = 0L
+            if (pathWord.isNotBlank()) {
+                detailCache.recordReadSession(
+                    type = ContentType.MANGA,
+                    pathWord = pathWord,
+                    millis = SystemClock.elapsedRealtime() - startedAt,
+                )
+            }
+        }
         val chapter = lastChapter ?: return
+        if (pathWord.isNotBlank()) {
+            detailCache.updateLastReadChapter(
+                detailCache.keyOf(ContentType.MANGA, pathWord),
+                chapter.chapterId,
+            )
+        }
         libraryRepository.recordReadProgressAsync(
             type = ContentType.MANGA,
             pathWord = pathWord,
@@ -459,7 +494,9 @@ fun MangaReaderScreen(
     }
 
     // Smart N+3 Coil image preloader
-    LaunchedEffect(state.activeChapterId, state.currentPage, state.loadedChapters.size) {
+    // key 里必须带页数：章节内容后到（先渲染骨架、后补 pages）时，
+    // 只比较 loadedChapters.size 不会重算，预取管线看起来就「必定失效」。
+    LaunchedEffect(state.activeChapterId, state.currentPage, activePageCount) {
         val pages = activeChapter?.pages ?: return@LaunchedEffect
         val loader = SingletonImageLoader.get(context)
         val start = (state.currentPage + 1).coerceAtLeast(0)
@@ -554,15 +591,17 @@ fun MangaReaderScreen(
             when {
                 nextIdx < 0 -> viewModel.goPrevChapter()
                 nextIdx >= pagerPageCount -> viewModel.goNextChapter()
-                else -> scope.launch { pagerState.animateScrollToPage(nextIdx) }
+                else -> scope.launch { pagerState.animateScrollToPage(nextIdx, animationSpec = tween(120)) }
             }
             return
         }
-        val next = state.currentPage + delta
+        // 用 pagerState 的真实位置，而不是要经过 ViewModel 再回来的 state.currentPage：
+        // 后者在连续点击时是旧值，会重复请求同一页，看起来像「点了没反应 / 慢半拍」
+        val next = pagerState.currentPage + delta
         when {
             next < 0 -> viewModel.goPrevChapter()
             next >= activePageCount -> viewModel.goNextChapter()
-            else -> scope.launch { pagerState.animateScrollToPage(next) }
+            else -> scope.launch { pagerState.animateScrollToPage(next, animationSpec = tween(120)) }
         }
     }
 
@@ -574,6 +613,7 @@ fun MangaReaderScreen(
 
     // 退出阅读（返回 / 手势退出 / 页面销毁）时立即把进度写库
     DisposableEffect(Unit) {
+        viewModel.markSessionStart()
         onDispose { viewModel.flushProgress() }
     }
 
@@ -719,6 +759,18 @@ fun MangaReaderScreen(
                     }
                 } else {
                     val isRtl = settings.mangaReadMode == MangaReadMode.RIGHT_TO_LEFT
+                    // 点击区域统一挂在「整屏」这一层：
+                    // 双页时屏幕正中是两页的接缝，如果按单页 30% 判定，
+                    // 点正中会命中某页的边缘变成翻页，菜单反而关不掉（用户反馈的核心问题）
+                    val tapZones = Modifier.readerTapZones(
+                        onLeft = { stepPage(if (isRtl) 1 else -1) },
+                        onCenter = {
+                            if (showSettingsSheet) showSettingsSheet = false
+                            else if (showCatalogSheet) showCatalogSheet = false
+                            else showControls = !showControls
+                        },
+                        onRight = { stepPage(if (isRtl) -1 else 1) },
+                    )
                     HorizontalPager(
                         state = pagerState,
                         reverseLayout = isRtl,
@@ -732,27 +784,21 @@ fun MangaReaderScreen(
                             )
                             // 日漫右到左：页码小的那一页应在右侧
                             val ordered = if (isRtl) pair.reversed() else pair
-                            Row(modifier = Modifier.fillMaxSize()) {
+                            Row(modifier = Modifier.fillMaxSize().then(tapZones)) {
                                 ordered.forEach { p ->
                                     ZoomableMangaPage(
                                         page = p,
-                                        onTapLeft = { stepPage(if (isRtl) 1 else -1) },
-                                        onTapCenter = { showControls = !showControls },
-                                        onTapRight = { stepPage(if (isRtl) -1 else 1) },
                                         modifier = Modifier.weight(1f).fillMaxHeight(),
                                     )
                                 }
                             }
                         } else {
-                        val page = activeChapter.pages.getOrNull(pageIndex)
-                        if (page != null) {
-                            ZoomableMangaPage(
-                                page = page,
-                                onTapLeft = { stepPage(if (isRtl) 1 else -1) },
-                                onTapCenter = { showControls = !showControls },
-                                onTapRight = { stepPage(if (isRtl) -1 else 1) },
-                            )
-                        }
+                            val page = activeChapter.pages.getOrNull(pageIndex)
+                            if (page != null) {
+                                Box(modifier = Modifier.fillMaxSize().then(tapZones)) {
+                                    ZoomableMangaPage(page = page)
+                                }
+                            }
                         }
                     }
                 }
@@ -948,6 +994,8 @@ fun MangaReaderScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    // 横屏时面板会顶到屏幕外，允许滚动，保证「完成」与最后一项都能点到
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -956,7 +1004,11 @@ fun MangaReaderScreen(
                     MangaReadMode.entries.forEach { mode ->
                         FilterChip(
                             selected = settings.mangaReadMode == mode,
-                            onClick = { viewModel.updateSettings(mode = mode) },
+                            onClick = {
+                                viewModel.updateSettings(mode = mode)
+                                // 选完翻页模式就该收起面板，这属于「提交型」选择
+                                showSettingsSheet = false
+                            },
                             label = { Text(mode.label) },
                         )
                     }
@@ -981,7 +1033,13 @@ fun MangaReaderScreen(
                     checked = settings.mangaShowStatusBar,
                     onCheckedChange = { viewModel.updateSettings(showStatusBar = it) },
                 )
-                Spacer(Modifier.height(16.dp))
+                // 面板在横屏下会比较高，留一个明确的关闭入口，
+                // 免得用户点屏幕正中却落在面板内部、以为「点了没反应」
+                TextButton(
+                    onClick = { showSettingsSheet = false },
+                    modifier = Modifier.align(Alignment.End),
+                ) { Text("完成") }
+                Spacer(Modifier.height(8.dp))
             }
         }
     }
@@ -990,9 +1048,6 @@ fun MangaReaderScreen(
 @Composable
 private fun ZoomableMangaPage(
     page: MangaPage,
-    onTapLeft: () -> Unit,
-    onTapCenter: () -> Unit,
-    onTapRight: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val zoom = remember(page.index) { MangaZoomState() }
@@ -1003,37 +1058,37 @@ private fun ZoomableMangaPage(
         modifier = modifier
             .fillMaxSize()
             .onSizeChanged { viewport = it }
-            // 视口/图片尺寸变化时重建手势，保证平移边界用的是真实尺寸而不是固定常数
+            // 只在「双指」或「已放大」时消费手势：
+            // 原本用 detectTransformGestures 会无条件吞掉横向拖动，导致 Pager 收不到滑动，
+            // 表现为「左右滑动不能翻页」。
             .pointerInput(page.index, viewport, intrinsicSize) {
-                detectTransformGestures { centroid, pan, zoomChange, _ ->
-                    zoom.applyGesture(
-                        centroid = centroid,
-                        pan = pan,
-                        zoomChange = zoomChange,
-                        viewport = viewport,
-                        content = fitContentSize(intrinsicSize, viewport),
-                    )
-                }
-            }
-            .pointerInput(page.index, viewport, intrinsicSize) {
-                detectTapGestures(
-                    onDoubleTap = { tap ->
-                        zoom.doubleTap(
-                            focal = tap,
-                            viewport = viewport,
-                            content = fitContentSize(intrinsicSize, viewport),
-                        )
-                    },
-                    onTap = { tapOffset ->
-                        val w = size.width.toFloat().coerceAtLeast(1f)
-                        val ratio = tapOffset.x / w
-                        when {
-                            ratio < 0.30f -> onTapLeft()
-                            ratio > 0.70f -> onTapRight()
-                            else -> onTapCenter()
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    var multiTouch = false
+                    var consumedAny = false
+                    do {
+                        val event = awaitPointerEvent()
+                        if (event.changes.count { it.pressed } >= 2) multiTouch = true
+                        if (multiTouch || zoom.isZoomed()) {
+                            val zoomChange = event.calculateZoom()
+                            val pan = event.calculatePan()
+                            val centroid = event.calculateCentroid(useCurrent = false)
+                            if (zoomChange != 1f || pan != Offset.Zero) {
+                                zoom.applyGesture(
+                                    centroid = centroid,
+                                    pan = pan,
+                                    zoomChange = zoomChange,
+                                    viewport = viewport,
+                                    content = fitContentSize(intrinsicSize, viewport),
+                                )
+                                consumedAny = true
+                            }
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
                         }
-                    },
-                )
+                    } while (event.changes.any { it.pressed })
+                    // consumedAny 仅用于语义完整：真正的点击判定在容器的 readerTapZones 里
+                    if (consumedAny) Unit
+                }
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -1282,4 +1337,44 @@ private fun fitContentSize(intrinsic: IntSize?, viewport: IntSize): Offset {
     }
     val factor = minOf(vw / intrinsic.width, vh / intrinsic.height)
     return Offset(intrinsic.width * factor, intrinsic.height * factor)
+}
+
+/**
+ * 阅读页的「左 / 中 / 右」点击区域，按**整屏宽度**划分。
+ *
+ * 之前是挂在每一页上的，双页时屏幕正中正好落在两页接缝处，
+ * 会被判成某一页的边缘 → 点中间变成翻页，菜单关不掉。
+ * 现在挂在整屏容器上，正中一定是「开关菜单」。
+ *
+ * 手指抬起即判定，不等双击超时（原实现带 onDoubleTap，单击要等 ~300ms 才生效，
+ * 叠加翻页动画就是用户感知到的「0.5 秒延迟」）。
+ */
+private fun Modifier.readerTapZones(
+    onLeft: () -> Unit,
+    onCenter: () -> Unit,
+    onRight: () -> Unit,
+    leftRatio: Float = 0.30f,
+    rightRatio: Float = 0.70f,
+): Modifier = pointerInput(leftRatio, rightRatio) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        var moved = false
+        var multiTouch = false
+        do {
+            val event = awaitPointerEvent()
+            if (event.changes.count { it.pressed } > 1) multiTouch = true
+            val change = event.changes.firstOrNull { it.id == down.id }
+            if (change != null && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                moved = true
+            }
+        } while (event.changes.any { it.pressed })
+        if (moved || multiTouch) return@awaitEachGesture
+        val w = size.width.toFloat().coerceAtLeast(1f)
+        val ratio = down.position.x / w
+        when {
+            ratio < leftRatio -> onLeft()
+            ratio > rightRatio -> onRight()
+            else -> onCenter()
+        }
+    }
 }

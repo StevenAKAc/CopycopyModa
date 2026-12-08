@@ -1,5 +1,6 @@
 package com.purecopy.reader.feature.main
 
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -13,9 +14,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -25,6 +33,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.purecopy.reader.core.ui.AppSnackbarController
+import com.purecopy.reader.core.ui.LocalAppSnackbar
 import com.purecopy.reader.domain.model.ContentType
 import com.purecopy.reader.feature.bookshelf.BookshelfScreen
 import com.purecopy.reader.feature.category.CategoryScreen
@@ -33,8 +43,10 @@ import com.purecopy.reader.feature.download.DownloadScreen
 import com.purecopy.reader.feature.home.HomeScreen
 import com.purecopy.reader.feature.home.HomeSectionMoreScreen
 import com.purecopy.reader.feature.profile.BackupWebDavScreen
+import com.purecopy.reader.feature.profile.DetailCacheSettingsScreen
 import com.purecopy.reader.feature.profile.NetworkToolboxScreen
 import com.purecopy.reader.feature.profile.ProfileScreen
+import com.purecopy.reader.feature.profile.HistoryScreen
 import com.purecopy.reader.feature.rank.RankScreen
 import com.purecopy.reader.feature.reader.manga.MangaReaderScreen
 import com.purecopy.reader.feature.reader.novel.NovelReaderScreen
@@ -67,6 +79,8 @@ import kotlinx.serialization.Serializable
 @Serializable data object DownloadsRoute
 @Serializable data object NetworkToolboxRoute
 @Serializable data object BackupWebDavRoute
+@Serializable data object HistoryRoute
+@Serializable data object CacheSettingsRoute
 @Serializable data class TagWorksRoute(
     val contentType: String,
     val tagPathWord: String,
@@ -93,26 +107,48 @@ fun PureCopyRoot() {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
 
+    // 全局横幅宿主：页面切换时不随页面销毁，倒计时不会「暂停后重来」
+    val snackbarHostState = remember { SnackbarHostState() }
+    val snackbarScope = rememberCoroutineScope()
+    val snackbar = remember(snackbarHostState) { AppSnackbarController(snackbarHostState, snackbarScope) }
+
+    // 导航节流：只挡「同一瞬间的重复点击」，正常操作不受影响
+    var lastNavigateAt by remember { mutableLongStateOf(0L) }
+    // 详情页刚打开的时间戳：用来挡住连点第二下误触「续读/开始阅读」
+    var lastDetailNavAt by remember { mutableLongStateOf(0L) }
+
+    fun navigate(route: Any) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastNavigateAt < 150L) return
+        lastNavigateAt = now
+        navController.navigate(route)
+    }
+
     val showBottomBar = TopLevelTabs.any { tab ->
         currentDestination?.hasRoute(tab.route::class) == true
     }
 
     fun openDetail(type: ContentType, pathWord: String) {
-        navController.navigate(DetailRoute(type.name, pathWord))
+        lastDetailNavAt = SystemClock.elapsedRealtime()
+        navigate(DetailRoute(type.name, pathWord))
     }
 
     fun openReader(type: ContentType, pathWord: String, chapterId: String, title: String, cover: String) {
+        // 用户点作品时手快连点，第二次会落在刚弹出的详情页按钮上；
+        // 400ms 内忽略，避免「点作品直接进了阅读页」的错觉
+        if (SystemClock.elapsedRealtime() - lastDetailNavAt < 400L) return
         when (type) {
-            ContentType.MANGA -> navController.navigate(MangaReaderRoute(pathWord, chapterId, title, cover))
-            ContentType.NOVEL -> navController.navigate(NovelReaderRoute(pathWord, chapterId, title, cover))
+            ContentType.MANGA -> navigate(MangaReaderRoute(pathWord, chapterId, title, cover))
+            ContentType.NOVEL -> navigate(NovelReaderRoute(pathWord, chapterId, title, cover))
         }
     }
 
     fun openTag(type: ContentType, tagPathWord: String, tagName: String) {
-        navController.navigate(TagWorksRoute(type.name, tagPathWord, tagName))
+        navigate(TagWorksRoute(type.name, tagPathWord, tagName))
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             if (showBottomBar) {
                 NavigationBar {
@@ -142,15 +178,16 @@ fun PureCopyRoot() {
                 .fillMaxSize()
                 .padding(bottom = if (showBottomBar) innerPadding.calculateBottomPadding() else androidx.compose.ui.unit.Dp(0f)),
         ) {
-            NavHost(
-                navController = navController,
-                startDestination = HomeRoute,
-            ) {
+            CompositionLocalProvider(LocalAppSnackbar provides snackbar) {
+                NavHost(
+                    navController = navController,
+                    startDestination = HomeRoute,
+                ) {
                 composable<HomeRoute> {
                     HomeScreen(
-                        onOpenSearch = { type -> navController.navigate(SearchRoute(type.name)) },
+                        onOpenSearch = { type -> navigate(SearchRoute(type.name)) },
                         onOpenDetail = ::openDetail,
-                        onOpenSectionMore = { key, title -> navController.navigate(HomeSectionMoreRoute(key, title)) },
+                        onOpenSectionMore = { key, title -> navigate(HomeSectionMoreRoute(key, title)) },
                     )
                 }
                 composable<HomeSectionMoreRoute> { entry ->
@@ -164,13 +201,13 @@ fun PureCopyRoot() {
                 }
                 composable<CategoryRoute> {
                     CategoryScreen(
-                        onOpenSearch = { type -> navController.navigate(SearchRoute(type.name)) },
+                        onOpenSearch = { type -> navigate(SearchRoute(type.name)) },
                         onOpenDetail = ::openDetail,
                     )
                 }
                 composable<RankRoute> {
                     RankScreen(
-                        onOpenSearch = { type -> navController.navigate(SearchRoute(type.name)) },
+                        onOpenSearch = { type -> navigate(SearchRoute(type.name)) },
                         onOpenDetail = ::openDetail,
                     )
                 }
@@ -179,9 +216,11 @@ fun PureCopyRoot() {
                 }
                 composable<ProfileRoute> {
                     ProfileScreen(
-                        onOpenDownloads = { navController.navigate(DownloadsRoute) },
-                        onOpenNetworkToolbox = { navController.navigate(NetworkToolboxRoute) },
-                        onOpenBackup = { navController.navigate(BackupWebDavRoute) },
+                        onOpenDownloads = { navigate(DownloadsRoute) },
+                        onOpenNetworkToolbox = { navigate(NetworkToolboxRoute) },
+                        onOpenBackup = { navigate(BackupWebDavRoute) },
+                        onOpenHistory = { navigate(HistoryRoute) },
+                        onOpenCacheSettings = { navigate(CacheSettingsRoute) },
                         onOpenDetail = ::openDetail,
                     )
                 }
@@ -245,8 +284,18 @@ fun PureCopyRoot() {
                 composable<NetworkToolboxRoute> {
                     NetworkToolboxScreen(onBack = { navController.popBackStack() })
                 }
-                composable<BackupWebDavRoute> {
-                    BackupWebDavScreen(onBack = { navController.popBackStack() })
+                composable<HistoryRoute> {
+                    HistoryScreen(
+                        onBack = { navController.popBackStack() },
+                        onOpenDetail = ::openDetail,
+                    )
+                }
+                composable<CacheSettingsRoute> {
+                    DetailCacheSettingsScreen(onBack = { navController.popBackStack() })
+                }
+                    composable<BackupWebDavRoute> {
+                        BackupWebDavScreen(onBack = { navController.popBackStack() })
+                    }
                 }
             }
         }

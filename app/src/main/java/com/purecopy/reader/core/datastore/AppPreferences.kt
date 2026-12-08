@@ -103,6 +103,8 @@ data class AppSettings(
     val bookshelfSortAsc: Boolean = false,
     /** 大屏模式：平板布局 + 锁定当前方向（禁用自动旋转） */
     val largeScreenMode: Boolean = false,
+    /** 详情页缓存池上限（部），漫画与轻小说共池 */
+    val detailCacheLimit: Int = 12,
     // Account (optional)
     val copyToken: String = "",
     val copyUsername: String = "",
@@ -162,6 +164,7 @@ class AppPreferencesRepository @Inject constructor(
         val BOOKSHELF_ONLY_UPDATE = booleanPreferencesKey("bookshelf_only_update")
         val BOOKSHELF_SORT_ASC = booleanPreferencesKey("bookshelf_sort_asc")
         val LARGE_SCREEN_MODE = booleanPreferencesKey("large_screen_mode")
+        val DETAIL_CACHE_LIMIT = intPreferencesKey("detail_cache_limit")
 
         val COPY_TOKEN = stringPreferencesKey("copy_token")
         val COPY_USERNAME = stringPreferencesKey("copy_username")
@@ -219,6 +222,7 @@ class AppPreferencesRepository @Inject constructor(
             bookshelfOnlyUpdate = p[Keys.BOOKSHELF_ONLY_UPDATE] ?: false,
             bookshelfSortAsc = p[Keys.BOOKSHELF_SORT_ASC] ?: false,
             largeScreenMode = p[Keys.LARGE_SCREEN_MODE] ?: false,
+            detailCacheLimit = p[Keys.DETAIL_CACHE_LIMIT] ?: 12,
             copyToken = p[Keys.COPY_TOKEN] ?: "",
             copyUsername = p[Keys.COPY_USERNAME] ?: "",
             copyNickname = p[Keys.COPY_NICKNAME] ?: "",
@@ -340,6 +344,10 @@ class AppPreferencesRepository @Inject constructor(
 
     suspend fun updateLargeScreenMode(enabled: Boolean) {
         context.dataStore.edit { it[Keys.LARGE_SCREEN_MODE] = enabled }
+    }
+
+    suspend fun updateDetailCacheLimit(limit: Int) {
+        context.dataStore.edit { it[Keys.DETAIL_CACHE_LIMIT] = limit.coerceIn(4, 40) }
     }
 
     suspend fun updateBookshelfSort(sort: String, onlyUpdate: Boolean, ascending: Boolean = false) {

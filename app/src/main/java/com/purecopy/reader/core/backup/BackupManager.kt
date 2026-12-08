@@ -193,33 +193,31 @@ class BackupManager @Inject constructor(
 
     suspend fun restoreFromWebDav(): RestoreSummary = withContext(Dispatchers.IO) {
         val cfg = prefs.current()
-        val (_, fileUrl, auth) = resolveWebDavTargets(cfg.webDavUrl, cfg.webDavRemoteDir, cfg.webDavUsername, cfg.webDavPassword)
+        val (dirUrl, fileUrl, auth) = resolveWebDavTargets(cfg.webDavUrl, cfg.webDavRemoteDir, cfg.webDavUsername, cfg.webDavPassword)
         val client = clientManager.buildPlainClient(useProxy = true)
 
-        val getReq = Request.Builder()
-            .url(fileUrl)
-            .get()
-            .header("Authorization", auth)
-            .build()
-
         val raw = run {
-            val primary = client.newCall(getReq).execute().use { resp ->
-                if (resp.isSuccessful) resp.body?.string().orEmpty() else null
+            // 依次尝试：新命名 → 旧 Fork 命名（带 _moda）→ 上游命名，升级后云端数据不丢
+            val candidates = listOf(
+                fileUrl,
+                "${dirUrl}${BACKUP_FILE_PREFIX}${BuildConfig.BUILD_TAG}.json",
+                "${dirUrl}${LEGACY_BACKUP_FILE_PREFIX}${BuildConfig.BUILD_TAG}.json",
+            ).distinct()
+            var lastError: IOException? = null
+            for (url in candidates) {
+                val body = client.newCall(
+                    Request.Builder().url(url).get().header("Authorization", auth).build()
+                ).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        resp.body?.string().orEmpty()
+                    } else {
+                        lastError = IOException("WebDAV 下载备份失败 (HTTP ${resp.code})")
+                        null
+                    }
+                }
+                if (!body.isNullOrBlank()) return@run body
             }
-            if (!primary.isNullOrBlank()) return@run primary
-            // 老用户云端仍是 purecopy_backup*.json，做一次回退读取
-            val legacyUrl = fileUrl.replace(
-                "$BACKUP_FILE_PREFIX${BuildConfig.BUILD_TAG}",
-                "$LEGACY_BACKUP_FILE_PREFIX${BuildConfig.BUILD_TAG}",
-            )
-            if (legacyUrl == fileUrl) {
-                throw IOException("WebDAV 下载备份失败（未找到备份文件）")
-            }
-            val legacyReq = Request.Builder().url(legacyUrl).get().header("Authorization", auth).build()
-            client.newCall(legacyReq).execute().use { resp ->
-                if (!resp.isSuccessful) throw IOException("WebDAV 下载备份失败 (HTTP ${resp.code})")
-                resp.body?.string().orEmpty()
-            }
+            throw lastError ?: IOException("WebDAV 下载备份失败（未找到备份文件）")
         }
         if (raw.isBlank()) throw IOException("WebDAV 备份文件为空")
         importJson(raw)
@@ -258,7 +256,7 @@ class BackupManager @Inject constructor(
         val dirUrl = if (cleanDir.isEmpty()) "$cleanBase/" else "$cleanBase/$cleanDir/"
         // Variant specific file name: the official app (and the debug/mod builds) can share
         // one WebDAV account without overwriting each other's backup.
-        val fileUrl = "${dirUrl}${BACKUP_FILE_PREFIX}${BuildConfig.BUILD_TAG}.json"
+        val fileUrl = "${dirUrl}${BACKUP_FILE_PREFIX}${BuildConfig.BACKUP_SUFFIX}.json"
         val auth = Credentials.basic(user, pass)
         return Triple(dirUrl, fileUrl, auth)
     }
@@ -268,6 +266,12 @@ class BackupManager @Inject constructor(
         /** 新项目名的备份文件前缀；旧版为 purecopy_backup，读取时做兼容回退。 */
         private const val BACKUP_FILE_PREFIX = "copycopymoda_backup"
         private const val LEGACY_BACKUP_FILE_PREFIX = "purecopy_backup"
+
+        /**
+         * 本地导出时 SAF 弹窗的默认文件名。
+         * 必须与 WebDAV 上传的文件名同源，否则「导出」和「云同步」会产出两套命名。
+         */
+        fun defaultJsonFileName(): String = "$BACKUP_FILE_PREFIX${BuildConfig.BACKUP_SUFFIX}.json"
 
         /**
          * 恢复/迁移数据时兜底：folderId 指向不存在的文件夹，说明这条归属已失效，

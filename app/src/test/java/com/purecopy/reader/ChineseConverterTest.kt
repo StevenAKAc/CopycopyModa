@@ -96,4 +96,66 @@ class ChineseConverterTest {
         }
         assertEquals("以下字符未正确转换: $wrong", emptyMap<String, String>(), wrong)
     }
+
+    /**
+     * 用户反馈：「咒术回战」在一级界面仍是繁体/日文字形。
+     * 繁体标准写法、日文新字体写法都要能落到同一个结果。
+     */
+    @Test
+    fun convertsJudutsuKaisenInBothWritings() {
+        assertEquals("咒术回战", ChineseConverter.toSimplified("呪術廻戦", enabled = true))
+        assertEquals("咒术回战", ChineseConverter.toSimplified("咒術迴戰", enabled = true))
+        assertEquals("鬼灭之刃", ChineseConverter.toSimplified("鬼滅之刃", enabled = true))
+    }
+
+    /** 第二批日文新字体抽样：JT 写法必须全部落到简体。 */
+    @Test
+    fun coversExpandedJapaneseShinjitai() {
+        val pairs = mapOf(
+            "売" to "卖", "読" to "读", "変" to "变", "悪" to "恶",
+            "圧" to "压", "応" to "应", "仮" to "假", "価" to "价",
+            "絵" to "绘", "拡" to "扩", "楽" to "乐", "気" to "气",
+            "帰" to "归", "戯" to "戏", "犠" to "牺", "拠" to "据",
+            "挙" to "举", "郷" to "乡", "暁" to "晓", "駆" to "驱",
+            "恵" to "惠", "掲" to "揭", "継" to "继", "芸" to "艺",
+            "撃" to "击", "倹" to "俭", "剣" to "剑", "険" to "险",
+            "圏" to "圈", "顕" to "显", "厳" to "严", "効" to "效",
+            "鉱" to "矿", "済" to "济", "斎" to "斋", "剤" to "剂",
+            "雑" to "杂", "桟" to "栈", "賛" to "赞", "歯" to "齿",
+            "児" to "儿", "実" to "实", "舎" to "舍", "釈" to "释",
+            "収" to "收", "従" to "从", "獣" to "兽", "縦" to "纵",
+            "粛" to "肃", "処" to "处", "諸" to "诸", "奨" to "奖",
+            "証" to "证", "乗" to "乘", "剰" to "剩", "壌" to "壤",
+            "譲" to "让", "醸" to "酿", "図" to "图", "粋" to "粹",
+            "酔" to "醉", "穂" to "穗", "髄" to "髓", "瀬" to "濑",
+            "摂" to "摄", "専" to "专", "繊" to "纤", "銭" to "钱",
+            "荘" to "庄", "捜" to "搜", "挿" to "插", "巣" to "巢",
+            "騒" to "骚", "増" to "增", "蔵" to "藏", "贈" to "赠",
+            "臓" to "脏", "続" to "续", "対" to "对", "帯" to "带",
+            "滝" to "泷", "択" to "择", "沢" to "泽", "単" to "单",
+            "団" to "团", "遅" to "迟", "鋳" to "铸", "庁" to "厅",
+            "徴" to "征", "聴" to "听", "腸" to "肠", "長" to "长",
+            "張" to "张", "脹" to "胀", "陳" to "陈", "鎮" to "镇",
+            "逓" to "递", "転" to "转", "伝" to "传", "闘" to "斗",
+            "縄" to "绳", "悩" to "恼", "脳" to "脑", "覇" to "霸",
+            "廃" to "废", "発" to "发", "髪" to "发", "抜" to "拔",
+            "飯" to "饭", "浜" to "滨", "賓" to "宾", "頻" to "频",
+        )
+        val wrong = pairs.filter { (t, s) ->
+            ChineseConverter.toSimplified(t, enabled = true) != s
+        }
+        assertEquals("以下日文新字体未正确转换: $wrong", emptyMap<String, String>(), wrong)
+    }
+
+    /** 多音字钉住：不能因为单字替换把常用词改错（避免机翻感）。 */
+    @Test
+    fun keepsAmbiguousWordsIntact() {
+        assertEquals("乾隆", ChineseConverter.toSimplified("乾隆", enabled = true))
+        assertEquals("慰藉", ChineseConverter.toSimplified("慰藉", enabled = true))
+        assertEquals("狼藉", ChineseConverter.toSimplified("狼藉", enabled = true))
+        assertEquals("借口", ChineseConverter.toSimplified("藉口", enabled = true))
+        assertEquals("只身", ChineseConverter.toSimplified("隻身", enabled = true))
+        assertEquals("著名", ChineseConverter.toSimplified("著名", enabled = true))
+        assertEquals("着急", ChineseConverter.toSimplified("著急", enabled = true))
+    }
 }

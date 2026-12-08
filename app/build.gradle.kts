@@ -29,8 +29,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // versionCode 采用「主*10000 + 次*100 + 修订」编码，便于后续升级
-        versionCode = 10103
-        versionName = "1.1.3"
+        versionCode = 10201
+        versionName = "1.2.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -40,6 +40,8 @@ android {
         // Identifies the variant's own data namespace. Used to keep cloud backups of the
         // different builds apart; local data is already isolated by the package name.
         buildConfigField("String", "BUILD_TAG", "\"_moda\"")
+        // 备份文件名后缀：release 不额外加尾巴（前缀已是项目全名），debug 用 _debug 区分
+        buildConfigField("String", "BACKUP_SUFFIX", "\"\"")
     }
 
     signingConfigs {
@@ -72,6 +74,7 @@ android {
             applicationIdSuffix = ".debug"
             manifestPlaceholders["appLabel"] = "CopycopyModa Debug"
             buildConfigField("String", "BUILD_TAG", "\"_moda_debug\"")
+            buildConfigField("String", "BACKUP_SUFFIX", "\"_debug\"")
         }
     }
 
@@ -87,6 +90,18 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    /**
+     * 安装包命名统一为「软件名-v版本号-类型.apk」，
+     * 方便在多个版本/变体并存时一眼区分，也便于脚本按文件名装机。
+     */
+    applicationVariants.all {
+        val variantName = name
+        outputs.all {
+            val output = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
+            output.outputFileName = "CopycopyModa-v${versionName}-$variantName.apk"
+        }
     }
 
     packaging {

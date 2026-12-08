@@ -2,13 +2,17 @@ package com.purecopy.reader.feature.reader.novel
 
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -59,6 +63,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -94,10 +99,12 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil3.compose.AsyncImage
+import com.purecopy.reader.core.cache.DetailCache
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.datastore.AppSettings
 import com.purecopy.reader.core.datastore.NovelPageMode
 import com.purecopy.reader.core.datastore.NovelThemePreset
+import com.purecopy.reader.core.update.SilentUpdateScheduler
 import com.purecopy.reader.core.text.ChineseConverter
 import com.purecopy.reader.core.ui.components.EmptyStateView
 import com.purecopy.reader.core.ui.components.ErrorRetryView
@@ -133,6 +140,8 @@ data class NovelReaderUiState(
 class NovelReaderViewModel @Inject constructor(
     private val libraryRepository: LibraryRepository,
     private val prefs: AppPreferencesRepository,
+    private val detailCache: DetailCache,
+    private val silentUpdateScheduler: SilentUpdateScheduler,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(NovelReaderUiState())
@@ -225,10 +234,36 @@ class NovelReaderViewModel @Inject constructor(
 
     private var lastVolume: NovelChapterContent? = null
     private var lastOffset: Int = 0
+    private var sessionStartedAt: Long = 0L
 
-    /** 退出阅读时调用：把当前进度立即落库。 */
+    /** 进入阅读器时开始计时：用于详情缓存池的「阅读时长权重」。 */
+    fun markSessionStart() {
+        if (sessionStartedAt == 0L) sessionStartedAt = SystemClock.elapsedRealtime()
+        // 阅读期间的后台静默追更（漫画 + 轻小说，错峰执行）
+        silentUpdateScheduler.startSession()
+    }
+
+    /** 退出阅读时调用：把当前进度立即落库，并把阅读时长记进缓存池。 */
     fun flushProgress() {
+        silentUpdateScheduler.stopSession()
+        val startedAt = sessionStartedAt
+        if (startedAt > 0L) {
+            sessionStartedAt = 0L
+            if (pathWord.isNotBlank()) {
+                detailCache.recordReadSession(
+                    type = ContentType.NOVEL,
+                    pathWord = pathWord,
+                    millis = SystemClock.elapsedRealtime() - startedAt,
+                )
+            }
+        }
         val vol = lastVolume ?: return
+        if (pathWord.isNotBlank()) {
+            detailCache.updateLastReadChapter(
+                detailCache.keyOf(ContentType.NOVEL, pathWord),
+                vol.volumeId,
+            )
+        }
         libraryRepository.recordReadProgressAsync(
             type = ContentType.NOVEL,
             pathWord = pathWord,
@@ -291,6 +326,12 @@ fun NovelReaderScreen(
 
     LaunchedEffect(pathWord, volumeId) {
         viewModel.openVolume(pathWord, volumeId, workTitle, workCover)
+    }
+
+    // 退出阅读（返回 / 手势退出 / 页面销毁）时补写进度：此前这条路径没被调用，进度会丢最后一次
+    DisposableEffect(Unit) {
+        viewModel.markSessionStart()
+        onDispose { viewModel.flushProgress() }
     }
 
     val bgColor = Color(settings.novelTheme.backgroundHex)
@@ -379,7 +420,7 @@ fun NovelReaderScreen(
             when {
                 next < 0 -> viewModel.goPrevVolume()
                 next >= pages.size -> viewModel.goNextVolume()
-                else -> scope.launch { pagerState.animateScrollToPage(next) }
+                else -> scope.launch { pagerState.animateScrollToPage(next, animationSpec = tween(120)) }
             }
         }
 
@@ -690,10 +731,19 @@ fun NovelReaderScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    // 排版项很多，横屏时允许滚动，避免底部按钮被挤出屏幕
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("轻小说排版设置", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("轻小说排版设置", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    TextButton(onClick = { showTypographySheet = false }) { Text("完成") }
+                }
 
                 // Theme presets
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -721,7 +771,11 @@ fun NovelReaderScreen(
                     NovelPageMode.entries.forEach { mode ->
                         FilterChip(
                             selected = settings.novelPageMode == mode,
-                            onClick = { viewModel.updateNovelSettings(pageMode = mode) },
+                            onClick = {
+                                viewModel.updateNovelSettings(pageMode = mode)
+                                // 翻页模式是「提交型」选择，选完就收起面板
+                                showTypographySheet = false
+                            },
                             label = { Text(mode.label) },
                         )
                     }

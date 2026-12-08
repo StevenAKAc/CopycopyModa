@@ -1,5 +1,6 @@
 package com.purecopy.reader.feature.home
 
+import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -10,6 +11,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,12 +19,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -44,10 +50,12 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
@@ -55,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -102,7 +111,12 @@ class HomeViewModel @Inject constructor(
 
         viewModelScope.launch {
 
-            AppEvents.t2sVersion.drop(1).collect { refresh() }
+            AppEvents.t2sVersion.drop(1).collect {
+                // 缓存里的标题是按旧开关转换过的，必须整批丢掉，
+                // 否则切回漫画/小说 tab 又会出现繁体标题（这就是「一级界面不生效」的来源）
+                cache.clear()
+                refresh()
+            }
 
         }
 
@@ -134,9 +148,44 @@ class HomeViewModel @Inject constructor(
         load(_uiState.value.contentType, forceRefresh = true)
     }
 
+    /** 已经尝试过补量的板块（按 contentType:key 记），避免重复请求与死循环 */
+    private val filledSections = mutableSetOf<String>()
+
+    /**
+     * 大屏横屏专用：某块板块被顶部栅格去重后不够铺满一行时，向服务器再要一页，
+     * 直到「去掉顶部已展示的书」之后仍有 [required] 部，保证下方每行不出现空缺。
+     */
+    fun fillShortSections(required: Int, excluded: Set<String>) {
+        val currentType = _uiState.value.contentType
+        val sections = _uiState.value.feed.sections
+        if (sections.isEmpty() || required <= 0) return
+        viewModelScope.launch {
+            var changed = false
+            val updated = sections.map { section ->
+                if (section.key.isBlank()) return@map section
+                val unique = section.items.count { "${it.contentType}:${it.pathWord}" !in excluded }
+                if (unique >= required) return@map section
+                if (!filledSections.add("${currentType.name}:${section.key}")) return@map section
+                val more: List<WorkSummary> = runCatching {
+                    source.getHomeSectionMore(section.key, offset = section.items.size, limit = 21).items
+                }.getOrDefault(emptyList())
+                if (more.isEmpty()) return@map section
+                changed = true
+                section.copy(
+                    items = (section.items + more).distinctBy { "${it.contentType}:${it.pathWord}" },
+                )
+            }
+            if (changed) {
+                _uiState.update { it.copy(feed = it.feed.copy(sections = updated)) }
+            }
+        }
+    }
+
     private fun load(type: ContentType, forceRefresh: Boolean) {
         val cached = cache[type]
         if (!forceRefresh && cached != null) {
+            // 换了一份列表就要允许重新补量，否则切回来会是「补齐前的短行」
+            filledSections.clear()
             _uiState.update { it.copy(isLoading = false, isRefreshing = false, feed = cached, error = null) }
             return
         }
@@ -151,6 +200,9 @@ class HomeViewModel @Inject constructor(
             runCatching { source.getHome(type) }
                 .onSuccess { feed ->
                     cache[type] = feed
+                    // 刷新/切换类型会拿到一份全新列表，之前「已补过」的标记必须失效，
+                    // 否则补量逻辑会被短路，刷新后又变回缺几本的短行
+                    filledSections.clear()
                     if (_uiState.value.contentType == type) {
                         _uiState.update {
                             it.copy(isLoading = false, isRefreshing = false, feed = feed, error = null)
@@ -181,6 +233,43 @@ fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+
+    // 大屏/横屏统一栅格：先定「满宽能放几列」，再反推横向间距，
+    // 这样顶部推荐区与下方板块的列边界完全对齐，且右侧不会留缝
+    val configuration = LocalConfiguration.current
+    val isWideLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE &&
+        configuration.smallestScreenWidthDp >= 600
+    val metrics = remember(isWideLandscape, configuration.screenWidthDp) {
+        if (!isWideLandscape) {
+            HomeMetrics(cardWidth = 96.dp, gap = 8.dp, columns = 0)
+        } else {
+            val contentWidth = configuration.screenWidthDp.dp - 32.dp
+            val maxColumns = ((contentWidth + 8.dp) / (96.dp + 8.dp)).toInt().coerceAtLeast(4)
+            // N 列 + (N-1) 个间距 = 内容宽度
+            val gap = ((contentWidth - 96.dp * maxColumns) / (maxColumns - 1)).coerceAtLeast(0.dp)
+            HomeMetrics(cardWidth = 96.dp, gap = gap, columns = maxColumns)
+        }
+    }
+
+    // 顶部右侧栅格实际展示的书（顺序与 WideHeroBanner 内一致），
+    // 下方板块要把它剔除，避免同一本书出现两次
+    val gridPool = remember(state.feed.sections, isWideLandscape) {
+        state.feed.sections.flatMap { it.items }
+            .distinctBy { "${it.contentType}:${it.pathWord}" }
+            .take(60)
+    }
+    val gridItemCount = if (isWideLandscape) (metrics.columns - 3) * 2 else 0
+    val gridKeys = remember(gridPool, gridItemCount) {
+        if (gridItemCount <= 0) emptySet()
+        else gridPool.take(gridItemCount).map { "${it.contentType}:${it.pathWord}" }.toSet()
+    }
+
+    LaunchedEffect(isWideLandscape, metrics.columns, gridKeys, state.feed.sections) {
+        if (isWideLandscape && metrics.columns > 0) {
+            // 多要 2 部作为缓冲，抵消不同板块之间的重叠
+            viewModel.fillShortSections(metrics.columns + 2, gridKeys)
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -224,12 +313,29 @@ fun HomeScreen(
                             item(key = "banners_${state.contentType}") {
                                 HeroBannerCarousel(
                                     banners = state.feed.banners,
+                                    recommendations = gridPool,
+                                    metrics = metrics,
                                     onClick = { onOpenDetail(it.contentType, it.pathWord) },
                                 )
                             }
                         }
 
-                        items(state.feed.sections, key = { "${state.contentType}_${it.key.ifBlank { it.title }}" }) { section ->
+                        // 大屏横屏：第一块（推荐/人气推荐）已经在顶部右侧栅格里出现，
+                        // 下方不再重复列出；竖屏与手机保持原样
+                        items(
+                            if (isWideLandscape && state.feed.banners.isNotEmpty()) {
+                                state.feed.sections.drop(1)
+                                    .map { section ->
+                                        section.copy(items = section.items.filterNot {
+                                            "${it.contentType}:${it.pathWord}" in gridKeys
+                                        })
+                                    }
+                                    .filter { it.items.isNotEmpty() }
+                            } else {
+                                state.feed.sections
+                            },
+                            key = { "${state.contentType}_${it.key.ifBlank { it.title }}" },
+                        ) { section ->
                             val sectionId = "${state.contentType}_${section.key.ifBlank { section.title }}"
                             val isCollapsed = sectionId in state.collapsedSectionKeys
                             val chevronRotation by animateFloatAsState(
@@ -292,13 +398,13 @@ fun HomeScreen(
                                 ) {
                                     LazyRow(
                                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(metrics.gap),
                                     ) {
                                         items(section.items, key = { "${sectionId}_${it.pathWord}" }) { work ->
                                             WorkGridCard(
                                                 work = work,
                                                 onClick = { onOpenDetail(work.contentType, work.pathWord) },
-                                                modifier = Modifier.width(96.dp),
+                                                modifier = Modifier.width(metrics.cardWidth),
                                             )
                                         }
                                     }
@@ -312,11 +418,34 @@ fun HomeScreen(
     }
 }
 
+private data class HomeMetrics(
+    val cardWidth: Dp,
+    val gap: Dp,
+    /** 满宽能放几列；0 表示非大屏横屏（沿用手机布局） */
+    val columns: Int = 0,
+)
+
 @Composable
 private fun HeroBannerCarousel(
     banners: List<WorkSummary>,
+    recommendations: List<WorkSummary> = emptyList(),
+    metrics: HomeMetrics = HomeMetrics(96.dp, 8.dp),
     onClick: (WorkSummary) -> Unit,
 ) {
+    // 平板横屏：横幅放左上、右侧列推荐（B 站网页端那种排布），
+    // 竖屏与手机保持原来的单列大图，不做任何改动。
+    val configuration = LocalConfiguration.current
+    val isTabletLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE &&
+        configuration.smallestScreenWidthDp >= 600
+    if (isTabletLandscape) {
+        WideHeroBanner(
+            banners = banners,
+            recommendations = recommendations,
+            metrics = metrics,
+            onClick = onClick,
+        )
+        return
+    }
     val pagerState = rememberPagerState(pageCount = { banners.size })
     LaunchedEffect(banners.size) {
         if (banners.size <= 1) return@LaunchedEffect
@@ -443,4 +572,162 @@ private fun rememberBannerSubtitle(item: WorkSummary): String {
         if (item.statusDisplay.isNotBlank()) add(item.statusDisplay)
     }
     return parts.joinToString(" · ")
+}
+
+/**
+ * 平板横屏专用横幅布局：左侧大图（完整可见、不裁切）+ 右侧推荐列。
+ *
+ * 尺寸全部由可用宽高推算：
+ * - 左块宽度 = 62%，右侧留 38%；
+ * - 横幅高度按 16:9 取，但不超过可用高度的 78%，避免在窄高度窗口里把下方板块挤没；
+ * - 右侧推荐固定 4 条，每条按可用高度均分，屏幕越高行越高，不会出现「一块大空白」。
+ */
+@Composable
+private fun WideHeroBanner(
+    banners: List<WorkSummary>,
+    recommendations: List<WorkSummary>,
+    metrics: HomeMetrics,
+    onClick: (WorkSummary) -> Unit,
+) {
+    val pagerState = rememberPagerState(pageCount = { banners.size })
+    LaunchedEffect(banners.size) {
+        if (banners.size <= 1) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(4500L)
+            pagerState.animateScrollToPage((pagerState.currentPage + 1) % banners.size)
+        }
+    }
+
+    // 高度对齐「两个普通书格」：右侧推荐刚好两行，视觉上不会一大一小
+    val cardWidth = metrics.cardWidth
+    // WorkGridCard 的封面比例 0.73，另加标题区约 34dp
+    val cardHeight = cardWidth / 0.73f + 34.dp
+    val rowGap = metrics.gap
+    val bandHeight = cardHeight * 2 + rowGap
+    // 横幅宽度吸附到「整列」：3 列宽（含列间间距），右侧剩余列数因此是整数，
+    // 既铺满不回缝，又能和下方板块的列边界对齐
+    val bannerColumns = 3
+    val bannerWidth = cardWidth * bannerColumns + metrics.gap * (bannerColumns - 1)
+    val rightColumns = (metrics.columns - bannerColumns).coerceAtLeast(1)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(bandHeight)
+            // 左右留白与下方板块完全一致，最后一列才能贴着同一列边界
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        HorizontalPager(
+            state = pagerState,
+            pageSpacing = 10.dp,
+            modifier = Modifier
+                .width(bannerWidth)
+                .fillMaxHeight(),
+        ) { page ->
+            val item = banners[page]
+            val subtitle = rememberBannerSubtitle(item)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .clickable { onClick(item) },
+            ) {
+                // 底图：同一张图铺满 + 虚化，填掉「宽图放进竖框」留出的空边
+                AsyncImage(
+                    model = item.cover,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alpha = 0.5f,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blur(24.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.28f)),
+                )
+                // 主图：Fit 完整显示，不裁切
+                AsyncImage(
+                    model = item.cover,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.Transparent,
+                                    0.5f to Color.Black.copy(alpha = 0.5f),
+                                    1.0f to Color.Black.copy(alpha = 0.85f),
+                                ),
+                            )
+                        )
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Column {
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (subtitle.isNotBlank()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (banners.size > 1) {
+                    Text(
+                        text = "${page + 1}/${banners.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.9f),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.4f))
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                }
+            }
+        }
+
+        // 右侧：推荐两行，按可用宽度算出「能放几列」，再取列数 ×2 把它填满，
+        // 避免尾部留出半列空白（看起来像少了几列内容）
+        // 右侧推荐：列数 = 总列数 - 横幅占用的列数，第二行由 Grid 自动补齐
+        LazyHorizontalGrid(
+            rows = GridCells.Fixed(2),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+            horizontalArrangement = Arrangement.spacedBy(metrics.gap),
+            verticalArrangement = Arrangement.spacedBy(rowGap),
+        ) {
+            items(
+                recommendations.take(rightColumns * 2),
+                key = { "${it.contentType}:${it.pathWord}" },
+            ) { work ->
+                WorkGridCard(
+                    work = work,
+                    onClick = { onClick(work) },
+                    modifier = Modifier.width(cardWidth),
+                )
+            }
+        }
+    }
 }

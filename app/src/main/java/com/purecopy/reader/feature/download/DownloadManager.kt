@@ -22,8 +22,11 @@ import com.purecopy.reader.domain.source.ContentSource
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -79,6 +82,18 @@ class DownloadManager @Inject constructor(
 
     fun observeForWork(type: ContentType, pathWord: String): Flow<List<DownloadTaskEntity>> =
         dao.observeForWork(type.name, pathWord)
+
+    /**
+     * 入队不能在页面的 viewModelScope 里跑：用户点完下载马上返回时，
+     * 协程会被取消，任务只写了一半（下载管理里看着像「没进列表」）。
+     */
+    fun enqueueChaptersAsync(detail: WorkDetail, chapters: List<ChapterItem>) {
+        enqueueScope.launch {
+            runCatching { enqueueChapters(detail, chapters) }
+        }
+    }
+
+    private val enqueueScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     suspend fun enqueueChapters(detail: WorkDetail, chapters: List<ChapterItem>) {
         val wm = WorkManager.getInstance(context)

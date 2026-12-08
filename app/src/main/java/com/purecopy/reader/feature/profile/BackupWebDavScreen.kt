@@ -48,6 +48,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.purecopy.reader.core.backup.BackupManager
+import com.purecopy.reader.core.ui.LocalAppSnackbar
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.datastore.AppSettings
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -182,7 +183,8 @@ fun BackupWebDavScreen(
     val settings by viewModel.settings.collectAsState()
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
-    val snackbar = remember { SnackbarHostState() }
+    // 全局横幅（根 Scaffold 持有），切页面不中断倒计时
+    val snackbar = LocalAppSnackbar.current
 
     var url by remember(settings.webDavUrl) { mutableStateOf(settings.webDavUrl) }
     var user by remember(settings.webDavUsername) { mutableStateOf(settings.webDavUsername) }
@@ -216,13 +218,12 @@ fun BackupWebDavScreen(
 
     LaunchedEffect(uiState.message) {
         uiState.message?.let {
-            snackbar.showSnackbar(it)
+            snackbar.show(it)
             viewModel.consumeMessage()
         }
     }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 navigationIcon = {
@@ -250,7 +251,7 @@ fun BackupWebDavScreen(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
-                    onClick = { exportLauncher.launch("copycopy_backup.json") },
+                    onClick = { exportLauncher.launch(BackupManager.defaultJsonFileName()) },
                     enabled = !uiState.busy,
                     modifier = Modifier.weight(1f),
                 ) {

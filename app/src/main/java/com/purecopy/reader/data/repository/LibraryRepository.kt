@@ -229,6 +229,8 @@ class LibraryRepository @Inject constructor(
      */
     suspend fun checkBookshelfUpdates(
         type: ContentType? = null,
+        concurrency: Int = 3,
+        jitterMs: Long = 0L,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): UpdateCheckSummary {
         val items = bookshelfDao.getAll().filter { type == null || it.contentType == type.name }
@@ -237,11 +239,15 @@ class LibraryRepository @Inject constructor(
         val updated = java.util.concurrent.atomic.AtomicInteger(0)
         val failed = java.util.concurrent.atomic.AtomicInteger(0)
         val done = java.util.concurrent.atomic.AtomicInteger(0)
-        val permits = Semaphore(3)
+        val permits = Semaphore(concurrency.coerceIn(1, 6))
 
         coroutineScope {
             items.forEach { item ->
                 launch(Dispatchers.IO) {
+                    // 静默追更时错峰：每部作品随机推迟一点，避免瞬时并发峰值
+                    if (jitterMs > 0) {
+                        delay(kotlin.random.Random.nextLong(0, jitterMs))
+                    }
                     permits.withPermit {
                         val itemType = runCatching { ContentType.valueOf(item.contentType) }
                             .getOrDefault(ContentType.MANGA)

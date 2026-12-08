@@ -69,7 +69,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil3.compose.AsyncImage
 import com.purecopy.reader.core.database.DownloadTaskEntity
+import com.purecopy.reader.core.cache.DetailCache
 import com.purecopy.reader.core.ui.components.ErrorRetryView
+import com.purecopy.reader.core.ui.LocalAppSnackbar
 import com.purecopy.reader.core.ui.components.LoadingBox
 import com.purecopy.reader.data.repository.LibraryRepository
 import com.purecopy.reader.domain.model.ChapterItem
@@ -118,6 +120,7 @@ class DetailViewModel @Inject constructor(
     private val source: ContentSource,
     private val libraryRepository: LibraryRepository,
     private val downloadManager: DownloadManager,
+    private val detailCache: DetailCache,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(DetailUiState())
@@ -126,9 +129,27 @@ class DetailViewModel @Inject constructor(
     private var initializedKey: String = ""
 
     fun load(type: ContentType, pathWord: String, force: Boolean = false) {
-        val key = "${type.name}:$pathWord"
+        val key = detailCache.keyOf(type, pathWord)
         if (!force && initializedKey == key && _uiState.value.detail != null) return
         initializedKey = key
+
+        // 缓存命中：先用上次的内容把画面铺满，网络核对放到后台做
+        val cached = detailCache.peek(key)
+        if (cached != null) {
+            val cachedGroup = cached.detail.groups.firstOrNull()?.pathWord ?: "default"
+            val cachedChapters = cached.chaptersByGroup[cachedGroup].orEmpty()
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    detail = cached.detail,
+                    selectedGroup = cachedGroup,
+                    chapters = cachedChapters,
+                    isLoadingChapters = cachedChapters.isEmpty(),
+                    lastReadChapterId = cached.detail.lastChapterId,
+                    error = null,
+                )
+            }
+        }
 
         viewModelScope.launch {
             launch {
@@ -145,7 +166,7 @@ class DetailViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
+            _uiState.update { it.copy(isLoading = cached == null, error = null) }
             val history = libraryRepository.getHistoryItem(type, pathWord)
             val shelf = libraryRepository.getBookshelfItem(type, pathWord)
             val lastId = shelf?.lastReadChapterId?.ifBlank { null } ?: history?.chapterId
@@ -154,22 +175,36 @@ class DetailViewModel @Inject constructor(
             runCatching { source.getWorkDetail(type, pathWord) }
                 .onSuccess { detail ->
                     val firstGroup = detail.groups.firstOrNull()?.pathWord ?: "default"
+                    // 静默核对：远端没有变化就沿用缓存目录，避免每次进详情都多打一次目录请求
+                    val changed = cached == null ||
+                        cached.detail.lastChapterId != detail.lastChapterId ||
+                        cached.detail.updatedAt != detail.updatedAt
+                    // 缓存里记录的分卷可能已被远端删掉，落到不存在的分卷会直接报错
+                    val keepGroup = _uiState.value.selectedGroup
+                        .takeIf { g -> detail.groups.any { it.pathWord == g } }
+                        ?: firstGroup
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             detail = detail,
-                            selectedGroup = firstGroup,
-                            lastReadChapterId = lastId,
+                            selectedGroup = keepGroup,
+                            lastReadChapterId = lastId ?: cached?.detail?.lastChapterId,
                             lastReadChapterName = lastName,
                         )
                     }
-                    loadChapters(detail.contentType, detail.pathWord, firstGroup)
+                    if (changed || _uiState.value.chapters.isEmpty()) {
+                        loadChapters(detail.contentType, detail.pathWord, keepGroup)
+                    } else {
+                        detailCache.updateDetail(key, detail)
+                    }
                 }
                 .onFailure { err ->
+                    // 有缓存时失败不打断阅读：保留缓存画面，只在顶部提示
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            error = err.localizedMessage ?: "加载作品详情失败",
+                            error = if (cached == null) err.localizedMessage ?: "加载作品详情失败" else null,
+                            message = if (cached == null) it.message else "网络不可用，正在显示缓存内容",
                         )
                     }
                 }
@@ -180,6 +215,12 @@ class DetailViewModel @Inject constructor(
         val detail = _uiState.value.detail ?: return
         if (_uiState.value.selectedGroup == groupPathWord) return
         _uiState.update { it.copy(selectedGroup = groupPathWord) }
+        val cached = detailCache.peek(detailCache.keyOf(detail.contentType, detail.pathWord))
+        val cachedChapters = cached?.chaptersByGroup?.get(groupPathWord)
+        if (cachedChapters != null) {
+            _uiState.update { it.copy(chapters = cachedChapters, isLoadingChapters = false) }
+            return
+        }
         loadChapters(detail.contentType, detail.pathWord, groupPathWord)
     }
 
@@ -189,6 +230,15 @@ class DetailViewModel @Inject constructor(
             runCatching { source.getChapters(type, pathWord, group) }
                 .onSuccess { list ->
                     _uiState.update { it.copy(chapters = list, isLoadingChapters = false) }
+                    // 目录回填缓存：下次进同一部作品切卷也不用等网络
+                    val detail = _uiState.value.detail ?: return@onSuccess
+                    val key = detailCache.keyOf(type, pathWord)
+                    val cached = detailCache.peek(key)
+                    if (cached != null) {
+                        detailCache.updateChapters(key, group, list)
+                    } else {
+                        detailCache.put(type, detail, mapOf(group to list))
+                    }
                 }
                 .onFailure { err ->
                     _uiState.update {
@@ -260,15 +310,14 @@ class DetailViewModel @Inject constructor(
         val selected = _uiState.value.selectedForDownload
         if (selected.isEmpty()) return
         val targets = _uiState.value.chapters.filter { it.id in selected }
-        viewModelScope.launch {
-            downloadManager.enqueueChapters(detail, targets)
-            _uiState.update {
-                it.copy(
-                    downloadMode = false,
-                    selectedForDownload = emptySet(),
-                    message = "已添加 ${targets.size} 个章节到离线下载队列",
-                )
-            }
+        // 交给进程级作用域：退出详情页也不会把入队打断
+        downloadManager.enqueueChaptersAsync(detail, targets)
+        _uiState.update {
+            it.copy(
+                downloadMode = false,
+                selectedForDownload = emptySet(),
+                message = "已添加 ${targets.size} 个章节到离线下载队列",
+            )
         }
     }
 
@@ -288,7 +337,8 @@ fun DetailScreen(
     viewModel: DetailViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
-    val snackbarHostState = remember { SnackbarHostState() }
+    // 全局横幅：挂在根 Scaffold 上，切页面不打断倒计时
+    val snackbarHostState = LocalAppSnackbar.current
     var briefExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(contentType, pathWord) {
@@ -297,7 +347,7 @@ fun DetailScreen(
 
     LaunchedEffect(state.message) {
         state.message?.let {
-            snackbarHostState.showSnackbar(it)
+            snackbarHostState.show(it)
             viewModel.consumeMessage()
         }
     }
@@ -307,7 +357,6 @@ fun DetailScreen(
     }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 navigationIcon = {
@@ -512,10 +561,15 @@ fun DetailScreen(
                                             color = MaterialTheme.colorScheme.primary,
                                         )
                                     }
-                                    if (detail.updatedAt.isNotBlank()) {
+                                    // 接口偶尔不给作品级 updatedAt，退回章节里最新的一条，
+                                    // 否则这一行会时有时无（用户反馈的「最近更新日期偶尔失效」）
+                                    val updatedLabel = detail.updatedAt
+                                        .ifBlank { state.chapters.maxOfOrNull { it.updatedAt }.orEmpty() }
+                                        .let { FriendlyTime.updatedLabel(it) }
+                                    if (updatedLabel.isNotBlank()) {
                                         Spacer(Modifier.height(4.dp))
                                         Text(
-                                            text = "最近更新：${FriendlyTime.updatedLabel(detail.updatedAt)}",
+                                            text = "最近更新：$updatedLabel",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )

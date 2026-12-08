@@ -71,6 +71,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.purecopy.reader.core.database.BookshelfEntity
 import com.purecopy.reader.core.database.BookshelfFolderEntity
+import com.purecopy.reader.core.ui.LocalAppSnackbar
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.ui.components.ContentTypeSegmentedBar
 import com.purecopy.reader.core.ui.components.EmptyStateView
@@ -315,7 +316,8 @@ fun BookshelfScreen(
     val filter by viewModel.filterState.collectAsState()
     val isLoggedIn by viewModel.isLoggedIn.collectAsState()
 
-    val snackbarHostState = remember { SnackbarHostState() }
+    // 全局横幅（根 Scaffold 持有），切页面不中断倒计时
+    val snackbarHostState = LocalAppSnackbar.current
     var showSearch by remember { mutableStateOf(false) }
     var showOverflow by remember { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
@@ -324,13 +326,12 @@ fun BookshelfScreen(
 
     LaunchedEffect(state.message) {
         state.message?.let {
-            snackbarHostState.showSnackbar(it)
+            snackbarHostState.show(it)
             viewModel.consumeMessage()
         }
     }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
