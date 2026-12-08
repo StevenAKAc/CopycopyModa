@@ -136,6 +136,10 @@ keyPassword=******
 
 见 [CHANGELOG.md](CHANGELOG.md)。
 
+## 开发计划
+
+已发现但尚未排期的需求与缺陷见 [TODO.md](TODO.md)。
+
 ---
 
 ## 致谢
