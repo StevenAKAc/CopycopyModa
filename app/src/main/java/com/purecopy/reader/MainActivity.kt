@@ -15,6 +15,8 @@ import com.purecopy.reader.core.ui.theme.PureCopyTheme
 import com.purecopy.reader.feature.main.PureCopyRoot
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
+import android.content.pm.ActivityInfo
+import androidx.compose.runtime.LaunchedEffect
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -27,6 +29,15 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val prefs by appPreferences.settings.collectAsState(initial = null)
+            // 大屏模式：实时锁定/放开屏幕方向，不需要重启
+            val largeScreen = prefs?.largeScreenMode == true
+            LaunchedEffect(largeScreen) {
+                requestedOrientation = if (largeScreen) {
+                    ActivityInfo.SCREEN_ORIENTATION_LOCKED
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+            }
             PureCopyTheme(
                 themeMode = prefs?.themeMode ?: ThemeMode.SYSTEM,
                 dynamicColor = prefs?.dynamicColor ?: true,

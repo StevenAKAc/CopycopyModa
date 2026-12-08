@@ -79,6 +79,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import com.purecopy.reader.R
+import com.purecopy.reader.core.AppEvents
 
 data class ProfileUiState(
     val isLoggingIn: Boolean = false,
@@ -161,8 +162,16 @@ class ProfileViewModel @Inject constructor(
         viewModelScope.launch { prefs.updateTheme(mode, dynamicColor) }
     }
 
+    fun setLargeScreenMode(enabled: Boolean) {
+        viewModelScope.launch { prefs.updateLargeScreenMode(enabled) }
+    }
+
     fun setT2S(global: Boolean, novel: Boolean) {
-        viewModelScope.launch { prefs.updateT2S(global, novel) }
+        viewModelScope.launch {
+            prefs.updateT2S(global, novel)
+            // 通知各列表重新取数，否则已加载的内容不会跟着变
+            AppEvents.bumpT2s()
+        }
     }
 
     fun consumeMessage() = _uiState.update { it.copy(message = null) }
@@ -301,6 +310,24 @@ fun ProfileScreen(
                         Switch(
                             checked = settings.dynamicColor,
                             onCheckedChange = { viewModel.setTheme(settings.themeMode, it) },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("大屏模式")
+                            Text(
+                                "平板布局，并锁定当前方向（禁用自动旋转）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = settings.largeScreenMode,
+                            onCheckedChange = viewModel::setLargeScreenMode,
                         )
                     }
                     Row(

@@ -41,6 +41,7 @@ data class BackupPreferencesSnapshot(
     val mangaVolumeKeyTurn: Boolean = true,
     val mangaKeepScreenOn: Boolean = true,
     val mangaShowStatusBar: Boolean = true,
+    val mangaDoublePage: Boolean = false,
     // 轻小说阅读器（自定义字体是外部文件路径，不纳入备份）
     val novelParagraphSpacingDp: Float = 12f,
     val novelHorizontalPaddingDp: Float = 20f,
@@ -104,6 +105,7 @@ class BackupManager @Inject constructor(
                 mangaVolumeKeyTurn = settings.mangaVolumeKeyTurn,
                 mangaKeepScreenOn = settings.mangaKeepScreenOn,
                 mangaShowStatusBar = settings.mangaShowStatusBar,
+                mangaDoublePage = settings.mangaDoublePage,
                 novelParagraphSpacingDp = settings.novelParagraphSpacingDp,
                 novelHorizontalPaddingDp = settings.novelHorizontalPaddingDp,
                 novelUseSerifFont = settings.novelUseSerifFont,
@@ -143,6 +145,7 @@ class BackupManager @Inject constructor(
             mangaVolumeKeyTurn = p.mangaVolumeKeyTurn,
             mangaKeepScreenOn = p.mangaKeepScreenOn,
             mangaShowStatusBar = p.mangaShowStatusBar,
+            mangaDoublePage = p.mangaDoublePage,
             novelParagraphSpacingDp = p.novelParagraphSpacingDp,
             novelHorizontalPaddingDp = p.novelHorizontalPaddingDp,
             novelUseSerifFont = p.novelUseSerifFont,
@@ -199,11 +202,24 @@ class BackupManager @Inject constructor(
             .header("Authorization", auth)
             .build()
 
-        val raw = client.newCall(getReq).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IOException("WebDAV 下载备份失败 (HTTP ${resp.code})")
+        val raw = run {
+            val primary = client.newCall(getReq).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string().orEmpty() else null
             }
-            resp.body?.string().orEmpty()
+            if (!primary.isNullOrBlank()) return@run primary
+            // 老用户云端仍是 purecopy_backup*.json，做一次回退读取
+            val legacyUrl = fileUrl.replace(
+                "$BACKUP_FILE_PREFIX${BuildConfig.BUILD_TAG}",
+                "$LEGACY_BACKUP_FILE_PREFIX${BuildConfig.BUILD_TAG}",
+            )
+            if (legacyUrl == fileUrl) {
+                throw IOException("WebDAV 下载备份失败（未找到备份文件）")
+            }
+            val legacyReq = Request.Builder().url(legacyUrl).get().header("Authorization", auth).build()
+            client.newCall(legacyReq).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("WebDAV 下载备份失败 (HTTP ${resp.code})")
+                resp.body?.string().orEmpty()
+            }
         }
         if (raw.isBlank()) throw IOException("WebDAV 备份文件为空")
         importJson(raw)
@@ -242,12 +258,17 @@ class BackupManager @Inject constructor(
         val dirUrl = if (cleanDir.isEmpty()) "$cleanBase/" else "$cleanBase/$cleanDir/"
         // Variant specific file name: the official app (and the debug/mod builds) can share
         // one WebDAV account without overwriting each other's backup.
-        val fileUrl = "${dirUrl}purecopy_backup${BuildConfig.BUILD_TAG}.json"
+        val fileUrl = "${dirUrl}${BACKUP_FILE_PREFIX}${BuildConfig.BUILD_TAG}.json"
         val auth = Credentials.basic(user, pass)
         return Triple(dirUrl, fileUrl, auth)
     }
 
     companion object {
+
+        /** 新项目名的备份文件前缀；旧版为 purecopy_backup，读取时做兼容回退。 */
+        private const val BACKUP_FILE_PREFIX = "copycopymoda_backup"
+        private const val LEGACY_BACKUP_FILE_PREFIX = "purecopy_backup"
+
         /**
          * 恢复/迁移数据时兜底：folderId 指向不存在的文件夹，说明这条归属已失效，
          * 直接归位到书架根目录，避免出现「在全部里看得到、进哪个文件夹都找不到」的孤儿书。

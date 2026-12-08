@@ -29,8 +29,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // versionCode 采用「主*10000 + 次*100 + 修订」编码，便于后续升级
-        versionCode = 10102
-        versionName = "1.1.2"
+        versionCode = 10103
+        versionName = "1.1.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

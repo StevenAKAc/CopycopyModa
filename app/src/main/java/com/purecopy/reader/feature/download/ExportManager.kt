@@ -187,6 +187,7 @@ class ExportManager @Inject constructor(
         format: ExportFormat,
         chaptersPerFile: Int = ExportPlanner.CHAPTERS_PER_FILE,
         workCover: String = "",
+        onProgress: (done: Int, total: Int, currentName: String) -> Unit = { _, _, _ -> },
     ): List<ExportOutput> = withContext(Dispatchers.IO) {
         val completed = tasks
             .filter { it.status == "COMPLETED" && it.localDir.isNotBlank() && File(it.localDir).isDirectory }
@@ -198,6 +199,7 @@ class ExportManager @Inject constructor(
         val plans = ExportPlanner.plan(workTitle, type, completed, chaptersPerFile)
 
         plans.mapIndexed { index, plan ->
+            onProgress(index, plans.size, plan.fileName)
             val outFile = File(outDir, "${plan.fileName}.${format.extension}")
             when (format) {
                 ExportFormat.ZIP -> writeZip(outFile, plan)
@@ -211,6 +213,7 @@ class ExportManager @Inject constructor(
             )
         }.also {
             if (it.isEmpty()) error("没有可导出的内容")
+            onProgress(it.size, plans.size, "")
         }
     }
 

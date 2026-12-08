@@ -85,6 +85,8 @@ data class AppSettings(
     val mangaVolumeKeyTurn: Boolean = true,
     val mangaKeepScreenOn: Boolean = true,
     val mangaShowStatusBar: Boolean = true,
+    /** 左右翻页时一次显示两页（宽屏生效） */
+    val mangaDoublePage: Boolean = false,
     // Novel reader
     val novelPageMode: NovelPageMode = NovelPageMode.SLIDE,
     val novelTheme: NovelThemePreset = NovelThemePreset.PARCHMENT,
@@ -99,6 +101,8 @@ data class AppSettings(
     val bookshelfSort: String = "TIME",
     val bookshelfOnlyUpdate: Boolean = false,
     val bookshelfSortAsc: Boolean = false,
+    /** 大屏模式：平板布局 + 锁定当前方向（禁用自动旋转） */
+    val largeScreenMode: Boolean = false,
     // Account (optional)
     val copyToken: String = "",
     val copyUsername: String = "",
@@ -140,6 +144,7 @@ class AppPreferencesRepository @Inject constructor(
         val MANGA_VOL_KEY = booleanPreferencesKey("manga_vol_key")
         val MANGA_SCREEN_ON = booleanPreferencesKey("manga_screen_on")
         val MANGA_STATUS_BAR = booleanPreferencesKey("manga_status_bar")
+        val MANGA_DOUBLE_PAGE = booleanPreferencesKey("manga_double_page")
         val EXPORT_USE_DEFAULT_DIR = booleanPreferencesKey("export_use_default_dir")
         val EXPORT_DEFAULT_DIR_URI = stringPreferencesKey("export_default_dir_uri")
 
@@ -156,6 +161,7 @@ class AppPreferencesRepository @Inject constructor(
         val BOOKSHELF_SORT = stringPreferencesKey("bookshelf_sort")
         val BOOKSHELF_ONLY_UPDATE = booleanPreferencesKey("bookshelf_only_update")
         val BOOKSHELF_SORT_ASC = booleanPreferencesKey("bookshelf_sort_asc")
+        val LARGE_SCREEN_MODE = booleanPreferencesKey("large_screen_mode")
 
         val COPY_TOKEN = stringPreferencesKey("copy_token")
         val COPY_USERNAME = stringPreferencesKey("copy_username")
@@ -197,6 +203,7 @@ class AppPreferencesRepository @Inject constructor(
             mangaVolumeKeyTurn = p[Keys.MANGA_VOL_KEY] ?: true,
             mangaKeepScreenOn = p[Keys.MANGA_SCREEN_ON] ?: true,
             mangaShowStatusBar = p[Keys.MANGA_STATUS_BAR] ?: true,
+            mangaDoublePage = p[Keys.MANGA_DOUBLE_PAGE] ?: false,
             exportUseDefaultDir = p[Keys.EXPORT_USE_DEFAULT_DIR] ?: false,
             exportDefaultDirUri = p[Keys.EXPORT_DEFAULT_DIR_URI] ?: "",
             novelPageMode = p[Keys.NOVEL_PAGE_MODE]?.let { runCatching { NovelPageMode.valueOf(it) }.getOrNull() } ?: NovelPageMode.SLIDE,
@@ -211,6 +218,7 @@ class AppPreferencesRepository @Inject constructor(
             bookshelfSort = p[Keys.BOOKSHELF_SORT] ?: "TIME",
             bookshelfOnlyUpdate = p[Keys.BOOKSHELF_ONLY_UPDATE] ?: false,
             bookshelfSortAsc = p[Keys.BOOKSHELF_SORT_ASC] ?: false,
+            largeScreenMode = p[Keys.LARGE_SCREEN_MODE] ?: false,
             copyToken = p[Keys.COPY_TOKEN] ?: "",
             copyUsername = p[Keys.COPY_USERNAME] ?: "",
             copyNickname = p[Keys.COPY_NICKNAME] ?: "",
@@ -286,12 +294,14 @@ class AppPreferencesRepository @Inject constructor(
         volumeKeyTurn: Boolean,
         keepScreenOn: Boolean,
         showStatusBar: Boolean,
+        doublePage: Boolean = false,
     ) {
         context.dataStore.edit {
             it[Keys.MANGA_MODE] = mode.name
             it[Keys.MANGA_VOL_KEY] = volumeKeyTurn
             it[Keys.MANGA_SCREEN_ON] = keepScreenOn
             it[Keys.MANGA_STATUS_BAR] = showStatusBar
+            it[Keys.MANGA_DOUBLE_PAGE] = doublePage
         }
     }
 
@@ -326,6 +336,10 @@ class AppPreferencesRepository @Inject constructor(
             it[Keys.NOVEL_CUSTOM_FONT] = customFontPath
             it[Keys.NOVEL_VOL_KEY] = volumeKeyTurn
         }
+    }
+
+    suspend fun updateLargeScreenMode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.LARGE_SCREEN_MODE] = enabled }
     }
 
     suspend fun updateBookshelfSort(sort: String, onlyUpdate: Boolean, ascending: Boolean = false) {
@@ -377,6 +391,7 @@ class AppPreferencesRepository @Inject constructor(
         mangaVolumeKeyTurn: Boolean = true,
         mangaKeepScreenOn: Boolean = true,
         mangaShowStatusBar: Boolean = true,
+        mangaDoublePage: Boolean = false,
         novelParagraphSpacingDp: Float = 12f,
         novelHorizontalPaddingDp: Float = 20f,
         novelUseSerifFont: Boolean = false,
@@ -396,6 +411,7 @@ class AppPreferencesRepository @Inject constructor(
             it[Keys.MANGA_VOL_KEY] = mangaVolumeKeyTurn
             it[Keys.MANGA_SCREEN_ON] = mangaKeepScreenOn
             it[Keys.MANGA_STATUS_BAR] = mangaShowStatusBar
+            it[Keys.MANGA_DOUBLE_PAGE] = mangaDoublePage
             it[Keys.NOVEL_PARA_SPACING] = novelParagraphSpacingDp
             it[Keys.NOVEL_H_PADDING] = novelHorizontalPaddingDp
             it[Keys.NOVEL_SERIF] = novelUseSerifFont

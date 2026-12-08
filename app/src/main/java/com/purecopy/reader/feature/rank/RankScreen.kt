@@ -52,6 +52,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Search
+import com.purecopy.reader.core.AppEvents
+import kotlinx.coroutines.flow.drop
 
 data class RankUiState(
     val contentType: ContentType = ContentType.MANGA,
@@ -71,6 +73,17 @@ class RankViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(RankUiState())
     val uiState: StateFlow<RankUiState> = _uiState.asStateFlow()
+
+    init {
+
+        viewModelScope.launch {
+
+            AppEvents.t2sVersion.drop(1).collect { reload() }
+
+        }
+
+    }
+
 
     init {
         load(reset = true)
@@ -101,6 +114,11 @@ class RankViewModel @Inject constructor(
     }
 
     fun retry() = load(reset = _uiState.value.items.isEmpty())
+
+    /** 繁简等全局设置变化后重新取一次数据。 */
+    fun reload() {
+        load(reset = true)
+    }
 
     private fun load(reset: Boolean) {
         val s = _uiState.value

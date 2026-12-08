@@ -22,6 +22,13 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 
 data class UpdateCheckSummary(
     val checkedCount: Int,
@@ -124,6 +131,27 @@ class LibraryRepository @Inject constructor(
         bookshelfDao.delete(item.sourceId, item.contentType, item.pathWord)
     }
 
+    /**
+     * 退出阅读器时用：阅读器的 ViewModel 即将被回收，viewModelScope 会被取消，
+     * 所以这里用进程级作用域把最后一次进度写完。
+     */
+    fun recordReadProgressAsync(
+        type: ContentType,
+        pathWord: String,
+        title: String,
+        cover: String,
+        chapterId: String,
+        chapterName: String,
+        position: Int,
+    ) {
+        appScope.launch {
+            recordReadProgress(type, pathWord, title, cover, chapterId, chapterName, position)
+        }
+    }
+
+    /** 进程级作用域：给"退出即写库"这类不能随 ViewModel 一起取消的写入用。 */
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     suspend fun recordReadProgress(
         type: ContentType,
         pathWord: String,
@@ -195,34 +223,51 @@ class LibraryRepository @Inject constructor(
     /**
      * Rate-limit-friendly bookshelf update checker.
      */
-    suspend fun checkBookshelfUpdates(type: ContentType? = null): UpdateCheckSummary {
+    /**
+     * 追更检查：并发抓取（最多 3 个同时），比原先"逐个 + 每次 delay 300ms"快数倍。
+     * 单部失败不影响其余，进度通过 [onProgress] 回传。
+     */
+    suspend fun checkBookshelfUpdates(
+        type: ContentType? = null,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): UpdateCheckSummary {
         val items = bookshelfDao.getAll().filter { type == null || it.contentType == type.name }
-        var updated = 0
-        var failed = 0
-        for ((index, item) in items.withIndex()) {
-            if (index > 0) delay(300L) // gentle throttle to avoid CopyManga rate limits
-            val itemType = runCatching { ContentType.valueOf(item.contentType) }.getOrDefault(ContentType.MANGA)
-            runCatching {
-                val detail = source.getWorkDetail(itemType, item.pathWord)
-                val remoteId = detail.lastChapterId.orEmpty()
-                val remoteName = detail.lastChapterName.orEmpty()
-                val hasNew = remoteId.isNotBlank() &&
-                    remoteId != item.remoteLatestChapterId &&
-                    remoteId != item.lastReadChapterId
-                if (hasNew) updated++
-                bookshelfDao.updateRemoteStatus(
-                    sourceId = item.sourceId,
-                    contentType = item.contentType,
-                    pathWord = item.pathWord,
-                    latestId = remoteId.ifBlank { item.remoteLatestChapterId },
-                    latestName = remoteName.ifBlank { item.remoteLatestChapterName },
-                    hasUpdate = hasNew || item.hasUpdate,
-                )
-            }.onFailure {
-                failed++
+        if (items.isEmpty()) return UpdateCheckSummary(0, 0, 0)
+
+        val updated = java.util.concurrent.atomic.AtomicInteger(0)
+        val failed = java.util.concurrent.atomic.AtomicInteger(0)
+        val done = java.util.concurrent.atomic.AtomicInteger(0)
+        val permits = Semaphore(3)
+
+        coroutineScope {
+            items.forEach { item ->
+                launch(Dispatchers.IO) {
+                    permits.withPermit {
+                        val itemType = runCatching { ContentType.valueOf(item.contentType) }
+                            .getOrDefault(ContentType.MANGA)
+                        runCatching {
+                            val detail = source.getWorkDetail(itemType, item.pathWord)
+                            val remoteId = detail.lastChapterId.orEmpty()
+                            val remoteName = detail.lastChapterName.orEmpty()
+                            val hasNew = remoteId.isNotBlank() &&
+                                remoteId != item.remoteLatestChapterId &&
+                                remoteId != item.lastReadChapterId
+                            if (hasNew) updated.incrementAndGet()
+                            bookshelfDao.updateRemoteStatus(
+                                sourceId = item.sourceId,
+                                contentType = item.contentType,
+                                pathWord = item.pathWord,
+                                latestId = remoteId.ifBlank { item.remoteLatestChapterId },
+                                latestName = remoteName.ifBlank { item.remoteLatestChapterName },
+                                hasUpdate = hasNew || item.hasUpdate,
+                            )
+                        }.onFailure { failed.incrementAndGet() }
+                    }
+                    onProgress(done.incrementAndGet(), items.size)
+                }
             }
         }
-        return UpdateCheckSummary(items.size, updated, failed)
+        return UpdateCheckSummary(items.size, updated.get(), failed.get())
     }
 
     /**

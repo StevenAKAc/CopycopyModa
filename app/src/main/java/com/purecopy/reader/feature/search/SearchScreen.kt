@@ -57,6 +57,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import kotlinx.coroutines.Job
+import com.purecopy.reader.domain.model.PagedResult
 
 data class SearchUiState(
     val contentType: ContentType = ContentType.MANGA,
@@ -76,6 +78,12 @@ class SearchViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(SearchUiState())
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
+
+    /** 正在进行的搜索：新搜索会取消上一次，避免旧结果回来覆盖新结果。 */
+    private var searchJob: Job? = null
+
+    /** 首页结果缓存：重复搜同一个词时先出结果，再决定是否需要回源。 */
+    private val firstPageCache = mutableMapOf<String, PagedResult<WorkSummary>>()
 
     fun initType(type: ContentType) {
         if (!_uiState.value.hasSearched && _uiState.value.query.isEmpty()) {
@@ -108,7 +116,16 @@ class SearchViewModel @Inject constructor(
     private fun load(reset: Boolean) {
         val s = _uiState.value
         val offset = if (reset) 0 else s.items.size
-        viewModelScope.launch {
+        val cacheKey = "${s.contentType.name}:${s.query.trim()}"
+        if (reset) {
+            searchJob?.cancel()
+            firstPageCache[cacheKey]?.let { cached ->
+                _uiState.update {
+                    it.copy(items = cached.items, hasMore = cached.hasMore, hasSearched = true)
+                }
+            }
+        }
+        searchJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     hasSearched = true,
@@ -120,6 +137,10 @@ class SearchViewModel @Inject constructor(
             runCatching {
                 source.search(s.contentType, s.query.trim(), offset = offset, limit = 20)
             }.onSuccess { paged ->
+                if (reset) {
+                    if (firstPageCache.size >= 20) firstPageCache.clear()
+                    firstPageCache[cacheKey] = paged
+                }
                 _uiState.update { cur ->
                     val merged = if (reset) paged.items else (cur.items + paged.items).distinctBy { it.pathWord }
                     cur.copy(

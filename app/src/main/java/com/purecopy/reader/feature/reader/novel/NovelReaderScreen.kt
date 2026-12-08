@@ -118,6 +118,9 @@ import kotlinx.coroutines.launch
 import java.io.File
 import javax.inject.Inject
 import kotlin.math.abs
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.focusable
 
 data class NovelReaderUiState(
     val isLoading: Boolean = true,
@@ -220,7 +223,26 @@ class NovelReaderViewModel @Inject constructor(
         }
     }
 
+    private var lastVolume: NovelChapterContent? = null
+    private var lastOffset: Int = 0
+
+    /** 退出阅读时调用：把当前进度立即落库。 */
+    fun flushProgress() {
+        val vol = lastVolume ?: return
+        libraryRepository.recordReadProgressAsync(
+            type = ContentType.NOVEL,
+            pathWord = pathWord,
+            title = workTitle,
+            cover = workCover,
+            chapterId = vol.volumeId,
+            chapterName = vol.volumeName,
+            position = lastOffset,
+        )
+    }
+
     private fun persistProgress(vol: NovelChapterContent, offset: Int) {
+        lastVolume = vol
+        lastOffset = offset
         viewModelScope.launch {
             libraryRepository.recordReadProgress(
                 type = ContentType.NOVEL,
@@ -361,9 +383,17 @@ fun NovelReaderScreen(
             }
         }
 
+        // Compose 只在获得焦点的节点派发按键事件，这里主动取焦，音量键才会生效
+        val keyFocusRequester = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            runCatching { keyFocusRequester.requestFocus() }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .focusRequester(keyFocusRequester)
+                .focusable()
                 .onKeyEvent { event ->
                     if (settings.novelVolumeKeyTurn && event.type == KeyEventType.KeyDown) {
                         when (event.key) {

@@ -76,6 +76,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import com.purecopy.reader.core.AppEvents
+import kotlinx.coroutines.flow.drop
+import androidx.compose.ui.platform.LocalConfiguration
 
 data class HomeUiState(
     val contentType: ContentType = ContentType.MANGA,
@@ -94,6 +97,17 @@ class HomeViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
     private val cache = mutableMapOf<ContentType, HomeFeed>()
+
+    init {
+
+        viewModelScope.launch {
+
+            AppEvents.t2sVersion.drop(1).collect { refresh() }
+
+        }
+
+    }
+
 
     init {
         load(ContentType.MANGA, forceRefresh = false)
@@ -327,10 +341,17 @@ private fun HeroBannerCarousel(
         ) { page ->
             val item = banners[page]
             val subtitle = rememberBannerSubtitle(item)
+            // 横幅高度按 1.62 比例，但不超过屏幕高度的 42%：
+            // 平板/横屏下不再把首屏占满，标题与推荐语始终看得见
+            val configuration = LocalConfiguration.current
+            val bannerWidth = (configuration.screenWidthDp - 32).dp
+            val bannerMaxHeight = (configuration.screenHeightDp * 0.42f).dp
+            val bannerHeight = minOf(bannerWidth / 1.62f, bannerMaxHeight)
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(1.62f)
+                    .height(bannerHeight)
                     .clip(RoundedCornerShape(18.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     .clickable { onClick(item) },

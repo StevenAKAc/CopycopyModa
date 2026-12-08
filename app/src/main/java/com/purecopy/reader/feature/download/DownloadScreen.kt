@@ -140,6 +140,9 @@ data class ExportUiState(
     val isExporting: Boolean = false,
     val pendingFiles: List<ExportOutput> = emptyList(),
     val pendingFormat: ExportFormat? = null,
+    /** 后台导出的进度（当前文件 / 总文件数）。 */
+    val doneFiles: Int = 0,
+    val totalFiles: Int = 0,
 )
 
 @HiltViewModel
@@ -147,6 +150,7 @@ class DownloadViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val downloadManager: DownloadManager,
     private val exportManager: ExportManager,
+    private val exportCenter: ExportCenter,
     private val prefs: AppPreferencesRepository,
 ) : ViewModel() {
 
@@ -345,39 +349,58 @@ class DownloadViewModel @Inject constructor(
 
     fun startExport(group: DownloadWorkGroup, format: ExportFormat, chaptersPerFile: Int = 6) {
         if (_exportState.value.isExporting) return
+        val cover = group.tasks.firstOrNull { it.cover.isNotBlank() }?.cover.orEmpty()
+        // 导出放到应用级作用域执行：切走页面不会中断，这里只订阅进度
+        val started = exportCenter.start(
+            workTitle = group.title,
+            type = group.contentType,
+            tasks = group.tasks,
+            format = format,
+            chaptersPerFile = chaptersPerFile,
+            workCover = cover,
+        )
+        if (!started) {
+            _message.value = "已有导出任务正在进行"
+            return
+        }
+        _exportState.update {
+            it.copy(group = group, isExporting = true, pendingFormat = format, doneFiles = 0, totalFiles = 0)
+        }
+    }
+
+    init {
         viewModelScope.launch {
-            _exportState.update { it.copy(group = group, isExporting = true, pendingFormat = format) }
-            val cover = group.tasks.firstOrNull { it.cover.isNotBlank() }?.cover.orEmpty()
-            runCatching {
-                exportManager.exportAll(
-                    workTitle = group.title,
-                    type = group.contentType,
-                    tasks = group.tasks,
-                    format = format,
-                    chaptersPerFile = chaptersPerFile,
-                    workCover = cover,
-                )
-            }
-                .onSuccess { files ->
-                    val defaults = _exportDefaults.value
-                    val defaultUri = defaults.treeUri.takeIf { defaults.useDefault && it.isNotBlank() }
-                    if (defaultUri != null) {
-                        val written = writeToTree(Uri.parse(defaultUri), files, format)
-                        files.forEach { out -> runCatching { out.file.delete() } }
-                        _exportState.value = ExportUiState()
-                        _message.value = resultMessage(
-                            written,
-                            files,
-                            "导出失败：默认文件夹不可写，请重新选择默认路径",
-                        )
-                    } else {
-                        _exportState.update { it.copy(isExporting = false, pendingFiles = files) }
+            exportCenter.state.collect { st ->
+                when (st) {
+                    is ExportCenter.State.Running -> _exportState.update {
+                        it.copy(isExporting = true, doneFiles = st.done, totalFiles = st.total)
                     }
+                    is ExportCenter.State.Done -> {
+                        finishExport(st.outputs)
+                        exportCenter.dismiss()
+                    }
+                    is ExportCenter.State.Failed -> {
+                        _exportState.value = ExportUiState()
+                        _message.value = st.message
+                        exportCenter.dismiss()
+                    }
+                    ExportCenter.State.Idle -> Unit
                 }
-                .onFailure { err ->
-                    _exportState.value = ExportUiState()
-                    _message.value = err.localizedMessage ?: "导出失败"
-                }
+            }
+        }
+    }
+
+    private suspend fun finishExport(outputs: List<ExportOutput>) {
+        val format = _exportState.value.pendingFormat
+        val defaults = _exportDefaults.value
+        val defaultUri = defaults.treeUri.takeIf { defaults.useDefault && it.isNotBlank() }
+        if (defaultUri != null && format != null) {
+            val written = writeToTree(Uri.parse(defaultUri), outputs, format)
+            outputs.forEach { out -> runCatching { out.file.delete() } }
+            _exportState.value = ExportUiState()
+            _message.value = resultMessage(written, outputs, "导出失败：默认文件夹不可写，请重新选择默认路径")
+        } else {
+            _exportState.update { it.copy(isExporting = false, pendingFiles = outputs) }
         }
     }
 
@@ -631,6 +654,34 @@ fun DownloadScreen(
                             )
                         }
                     }
+                }
+            }
+
+            if (exportState.isExporting) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = "正在导出${exportState.group?.title?.let { "：$it" }.orEmpty()}" +
+                            if (exportState.totalFiles > 0) {
+                                "（${exportState.doneFiles}/${exportState.totalFiles} 个文件）"
+                            } else {
+                                ""
+                            },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = {
+                            if (exportState.totalFiles > 0) {
+                                exportState.doneFiles.toFloat() / exportState.totalFiles
+                            } else 0f
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
 

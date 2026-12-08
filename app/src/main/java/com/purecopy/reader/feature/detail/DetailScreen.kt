@@ -94,6 +94,7 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.derivedStateOf
+import com.purecopy.reader.core.text.FriendlyTime
 
 data class DetailUiState(
     val isLoading: Boolean = true,
@@ -514,7 +515,7 @@ fun DetailScreen(
                                     if (detail.updatedAt.isNotBlank()) {
                                         Spacer(Modifier.height(4.dp))
                                         Text(
-                                            text = "更新：${detail.updatedAt.take(10)}",
+                                            text = "最近更新：${FriendlyTime.updatedLabel(detail.updatedAt)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )

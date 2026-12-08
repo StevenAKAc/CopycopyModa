@@ -120,6 +120,11 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.layout.fillMaxHeight
 
 sealed interface WebtoonRow {
     val rowKey: String
@@ -359,13 +364,34 @@ class MangaReaderViewModel @Inject constructor(
         volumeKeyTurn: Boolean = settings.value.mangaVolumeKeyTurn,
         keepScreenOn: Boolean = settings.value.mangaKeepScreenOn,
         showStatusBar: Boolean = settings.value.mangaShowStatusBar,
+        doublePage: Boolean = settings.value.mangaDoublePage,
     ) {
         viewModelScope.launch {
-            prefs.updateMangaReader(mode, volumeKeyTurn, keepScreenOn, showStatusBar)
+            prefs.updateMangaReader(mode, volumeKeyTurn, keepScreenOn, showStatusBar, doublePage)
         }
     }
 
+    // 记录最后一次写入的内容，退出阅读器时补一次，避免"读到一半直接返回"丢进度
+    private var lastChapter: MangaChapterContent? = null
+    private var lastPage: Int = 0
+
+    /** 退出阅读时调用：把当前进度立即落库。 */
+    fun flushProgress() {
+        val chapter = lastChapter ?: return
+        libraryRepository.recordReadProgressAsync(
+            type = ContentType.MANGA,
+            pathWord = pathWord,
+            title = workTitle,
+            cover = workCover,
+            chapterId = chapter.chapterId,
+            chapterName = chapter.chapterName,
+            position = lastPage,
+        )
+    }
+
     private fun persistProgress(chapter: MangaChapterContent, page: Int) {
+        lastChapter = chapter
+        lastPage = page
         viewModelScope.launch {
             libraryRepository.recordReadProgress(
                 type = ContentType.MANGA,
@@ -445,11 +471,28 @@ fun MangaReaderScreen(
         }
     }
 
+    // 双页：只在宽屏 + 左右翻页模式生效，条漫仍保持单页连续滚动
+    val isWideScreen = LocalConfiguration.current.screenWidthDp >= 600
+    val doublePage = settings.mangaDoublePage && isWideScreen &&
+        settings.mangaReadMode != MangaReadMode.WEBTOON
+    val pagerPageCount = if (doublePage) {
+        ((activePageCount + 1) / 2).coerceAtLeast(1)
+    } else {
+        activePageCount.coerceAtLeast(1)
+    }
+
     val pagerState = rememberPagerState(
-        initialPage = state.currentPage.coerceAtLeast(0),
-        pageCount = { activePageCount.coerceAtLeast(1) },
+        initialPage = if (doublePage) state.currentPage.coerceAtLeast(0) / 2 else state.currentPage.coerceAtLeast(0),
+        pageCount = { pagerPageCount },
     )
     val listState = rememberLazyListState()
+
+    // 开关双页后 pager 的索引含义变了（1 项 = 2 页），重新对齐到当前页
+    LaunchedEffect(doublePage) {
+        if (settings.mangaReadMode == MangaReadMode.WEBTOON) return@LaunchedEffect
+        val target = state.currentPage.coerceAtLeast(0)
+        pagerState.scrollToPage(if (doublePage) target / 2 else target)
+    }
 
     // Scroll to initial/jumped chapter page when explicitly switching chapters
     LaunchedEffect(state.jumpNonce) {
@@ -461,7 +504,7 @@ fun MangaReaderScreen(
                 }.coerceAtLeast(0)
                 listState.scrollToItem(targetRow)
             } else {
-                pagerState.scrollToPage(targetPage)
+                pagerState.scrollToPage(if (doublePage) targetPage / 2 else targetPage)
             }
         }
     }
@@ -493,7 +536,9 @@ fun MangaReaderScreen(
             .distinctUntilChanged()
             .collect { idx ->
                 val chapId = state.activeChapterId
-                if (chapId.isNotBlank()) viewModel.onVisiblePositionChanged(chapId, idx)
+                if (chapId.isNotBlank()) {
+                    viewModel.onVisiblePositionChanged(chapId, if (doublePage) idx * 2 else idx)
+                }
             }
     }
 
@@ -504,6 +549,15 @@ fun MangaReaderScreen(
             scope.launch { listState.animateScrollToItem(targetRow) }
             return
         }
+        if (doublePage) {
+            val nextIdx = pagerState.currentPage + delta
+            when {
+                nextIdx < 0 -> viewModel.goPrevChapter()
+                nextIdx >= pagerPageCount -> viewModel.goNextChapter()
+                else -> scope.launch { pagerState.animateScrollToPage(nextIdx) }
+            }
+            return
+        }
         val next = state.currentPage + delta
         when {
             next < 0 -> viewModel.goPrevChapter()
@@ -512,10 +566,23 @@ fun MangaReaderScreen(
         }
     }
 
+    // Compose 只在获得焦点的节点派发按键事件，这里主动取焦，音量键才会生效
+    val keyFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { keyFocusRequester.requestFocus() }
+    }
+
+    // 退出阅读（返回 / 手势退出 / 页面销毁）时立即把进度写库
+    DisposableEffect(Unit) {
+        onDispose { viewModel.flushProgress() }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .focusRequester(keyFocusRequester)
+            .focusable()
             .onKeyEvent { event ->
                 if (settings.mangaVolumeKeyTurn && event.type == KeyEventType.KeyDown) {
                     when (event.key) {
@@ -657,6 +724,26 @@ fun MangaReaderScreen(
                         reverseLayout = isRtl,
                         modifier = Modifier.fillMaxSize(),
                     ) { pageIndex ->
+                        if (doublePage) {
+                            val firstIndex = pageIndex * 2
+                            val pair = listOfNotNull(
+                                activeChapter.pages.getOrNull(firstIndex),
+                                activeChapter.pages.getOrNull(firstIndex + 1),
+                            )
+                            // 日漫右到左：页码小的那一页应在右侧
+                            val ordered = if (isRtl) pair.reversed() else pair
+                            Row(modifier = Modifier.fillMaxSize()) {
+                                ordered.forEach { p ->
+                                    ZoomableMangaPage(
+                                        page = p,
+                                        onTapLeft = { stepPage(if (isRtl) 1 else -1) },
+                                        onTapCenter = { showControls = !showControls },
+                                        onTapRight = { stepPage(if (isRtl) -1 else 1) },
+                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    )
+                                }
+                            }
+                        } else {
                         val page = activeChapter.pages.getOrNull(pageIndex)
                         if (page != null) {
                             ZoomableMangaPage(
@@ -666,13 +753,20 @@ fun MangaReaderScreen(
                                 onTapRight = { stepPage(if (isRtl) -1 else 1) },
                             )
                         }
+                        }
                     }
                 }
 
                 if (settings.mangaShowStatusBar && !showControls) {
                     ReaderStatusPill(
                         chapterName = activeChapter.chapterName,
-                        pageText = "${(state.currentPage + 1).coerceAtMost(activePageCount)}/$activePageCount",
+                        pageText = if (doublePage) {
+                            val from = state.currentPage.coerceIn(0, (activePageCount - 1).coerceAtLeast(0)) + 1
+                            val to = (state.currentPage + 2).coerceAtMost(activePageCount)
+                            "${from}-${to}/$activePageCount"
+                        } else {
+                            "${(state.currentPage + 1).coerceAtMost(activePageCount)}/$activePageCount"
+                        },
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .navigationBarsPadding()
@@ -764,7 +858,7 @@ fun MangaReaderScreen(
                                         }
                                         if (rowIdx >= 0) listState.scrollToItem(rowIdx)
                                     } else {
-                                        pagerState.scrollToPage(target)
+                                        pagerState.scrollToPage(if (doublePage) target / 2 else target)
                                     }
                                 }
                             },
@@ -878,6 +972,11 @@ fun MangaReaderScreen(
                     onCheckedChange = { viewModel.updateSettings(keepScreenOn = it) },
                 )
                 SettingSwitchRow(
+                    label = "双页显示（宽屏左右翻页时生效）",
+                    checked = settings.mangaDoublePage,
+                    onCheckedChange = { viewModel.updateSettings(doublePage = it) },
+                )
+                SettingSwitchRow(
                     label = "显示底部状态角标",
                     checked = settings.mangaShowStatusBar,
                     onCheckedChange = { viewModel.updateSettings(showStatusBar = it) },
@@ -894,13 +993,14 @@ private fun ZoomableMangaPage(
     onTapLeft: () -> Unit,
     onTapCenter: () -> Unit,
     onTapRight: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val zoom = remember(page.index) { MangaZoomState() }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
     var intrinsicSize by remember(page.index) { mutableStateOf<IntSize?>(null) }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .onSizeChanged { viewport = it }
             // 视口/图片尺寸变化时重建手势，保证平移边界用的是真实尺寸而不是固定常数

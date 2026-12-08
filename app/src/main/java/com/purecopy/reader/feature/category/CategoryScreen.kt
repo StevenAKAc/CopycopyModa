@@ -55,6 +55,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Search
+import com.purecopy.reader.core.AppEvents
+import kotlinx.coroutines.flow.drop
 
 data class CategoryUiState(
     val contentType: ContentType = ContentType.MANGA,
@@ -90,6 +92,17 @@ class CategoryViewModel @Inject constructor(
     private val tagSeen = mutableMapOf<String, MutableSet<String>>()
     private val tagOffset = mutableMapOf<String, Int>()
     private val tagHasMore = mutableMapOf<String, Boolean>()
+
+    init {
+
+        viewModelScope.launch {
+
+            AppEvents.t2sVersion.drop(1).collect { reload() }
+
+        }
+
+    }
+
 
     init {
         selectType(ContentType.MANGA)
@@ -157,6 +170,11 @@ class CategoryViewModel @Inject constructor(
     }
 
     fun retry() = loadPage(reset = _uiState.value.items.isEmpty())
+
+    /** 繁简等全局设置变化后重新取一次数据。 */
+    fun reload() {
+        loadPage(reset = true)
+    }
 
     private fun loadPage(reset: Boolean) {
         val snapshot = _uiState.value

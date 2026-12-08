@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Platform-Android%208.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.0-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin 2.0" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose%20M3-4285F4?logo=jetpackcompose&logoColor=white" alt="Compose M3" />
-  <img src="https://img.shields.io/badge/Version-v1.1.2-blue" alt="v1.1.2" />
+  <img src="https://img.shields.io/badge/Version-v1.1.3-blue" alt="v1.1.3" />
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License" />
 </p>
 
@@ -63,6 +63,10 @@
 | **备份与恢复** | 本地 JSON 与 WebDAV 备份包含**书架文件夹结构**与**阅读器偏好**（翻页模式、音量键、常亮、状态栏、段距、边距、衬线字体、书架排序）；恢复时先还原文件夹再写书，指向已删文件夹的书自动归位根目录 |
 | | 备份文件名按变体区分（`purecopy_backup_moda.json`），与原版共用同一 WebDAV 目录也不会互相覆盖 |
 | **数据兼容** | 数据库 schema v1 → v2 迁移，覆盖安装后书架、下载记录与阅读进度全部保留 |
+| **阅读体验** | 音量键翻页修复（主动取焦）；退出阅读器立即写入进度；漫画左右翻页支持**双页显示**（宽屏生效，默认关闭）；首页横幅高度限制为屏高 42%，平板横屏不再占满首屏 |
+| | 设置内**大屏模式**开关：实时锁定当前方向（禁用自动旋转） |
+| **繁简转换** | 开关切换后列表立即重载生效；补日文新字体（呪術廻戦 等可正确转换），并用词组避免「著名 → 着名」这类误转 |
+| **搜索与追更** | 搜索可取消旧请求并缓存首屏结果；书架追更检查改为并发（最多 3 路） |
 | **封面兜底** | 详情接口缺字段时，用列表封面缓存与网页多规则提取补齐，不再出现空白封面 |
 
 ---
@@ -128,7 +132,7 @@ keyPassword=******
 | release | `com.stevenakac.copycopymoda` | 正式包，与上游 `com.purecopy.reader` 互不冲突 |
 | debug | `com.stevenakac.copycopymoda.debug` | 可同机共存，便于对照测试 |
 
-`versionCode` 采用「主 × 10000 + 次 × 100 + 修订」，当前 `1.1.2 → 10102`。
+`versionCode` 采用「主 × 10000 + 次 × 100 + 修订」，当前 `1.1.3 → 10103`。
 
 ---
 
