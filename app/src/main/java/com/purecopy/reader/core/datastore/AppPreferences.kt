@@ -114,7 +114,7 @@ data class AppSettings(
     val webDavUrl: String = "",
     val webDavUsername: String = "",
     val webDavPassword: String = "",
-    val webDavRemoteDir: String = "PureCopy",
+    val webDavRemoteDir: String = "CopycopyModa",
 ) {
     val isLoggedIn: Boolean get() = copyToken.isNotBlank()
 }
@@ -230,7 +230,7 @@ class AppPreferencesRepository @Inject constructor(
             webDavUrl = p[Keys.WEBDAV_URL] ?: "",
             webDavUsername = p[Keys.WEBDAV_USER] ?: "",
             webDavPassword = p[Keys.WEBDAV_PASS] ?: "",
-            webDavRemoteDir = p[Keys.WEBDAV_DIR]?.takeIf { it.isNotBlank() } ?: "PureCopy",
+            webDavRemoteDir = p[Keys.WEBDAV_DIR]?.takeIf { it.isNotBlank() } ?: "CopycopyModa",
         )
     }
 
@@ -382,7 +382,7 @@ class AppPreferencesRepository @Inject constructor(
             it[Keys.WEBDAV_URL] = url.trim().trimEnd('/')
             it[Keys.WEBDAV_USER] = username.trim()
             it[Keys.WEBDAV_PASS] = password
-            it[Keys.WEBDAV_DIR] = remoteDir.trim().ifBlank { "PureCopy" }
+            it[Keys.WEBDAV_DIR] = remoteDir.trim().ifBlank { "CopycopyModa" }
         }
     }
 

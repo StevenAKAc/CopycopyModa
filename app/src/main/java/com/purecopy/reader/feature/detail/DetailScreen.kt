@@ -29,12 +29,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,7 +63,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -86,6 +90,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -94,6 +101,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.delay
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.derivedStateOf
 import com.purecopy.reader.core.text.FriendlyTime
@@ -145,7 +153,7 @@ class DetailViewModel @Inject constructor(
                     selectedGroup = cachedGroup,
                     chapters = cachedChapters,
                     isLoadingChapters = cachedChapters.isEmpty(),
-                    lastReadChapterId = cached.detail.lastChapterId,
+                    lastReadChapterId = cached.lastReadChapterId,
                     error = null,
                 )
             }
@@ -188,7 +196,7 @@ class DetailViewModel @Inject constructor(
                             isLoading = false,
                             detail = detail,
                             selectedGroup = keepGroup,
-                            lastReadChapterId = lastId ?: cached?.detail?.lastChapterId,
+                            lastReadChapterId = lastId ?: cached?.lastReadChapterId,
                             lastReadChapterName = lastName,
                         )
                     }
@@ -326,7 +334,7 @@ class DetailViewModel @Inject constructor(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun DetailScreen(
     contentType: ContentType,
@@ -334,11 +342,14 @@ fun DetailScreen(
     onBack: () -> Unit,
     onOpenReader: (ContentType, String, String, String, String) -> Unit,
     onOpenTag: (ContentType, String, String) -> Unit,
+    onSearchAuthor: (ContentType, String) -> Unit,
     viewModel: DetailViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
     // 全局横幅：挂在根 Scaffold 上，切页面不打断倒计时
     val snackbarHostState = LocalAppSnackbar.current
+    val clipboard = LocalClipboardManager.current
+    var showAuthorPicker by remember { mutableStateOf(false) }
     var briefExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(contentType, pathWord) {
@@ -541,16 +552,34 @@ fun DetailScreen(
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 3,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.pointerInput(detail.title) {
+                                            detectTapGestures(
+                                                onLongPress = {
+                                                    clipboard.setText(AnnotatedString(detail.title))
+                                                    snackbarHostState.show("已复制标题")
+                                                },
+                                            )
+                                        },
                                     )
                                     if (detail.authors.isNotEmpty()) {
                                         Spacer(Modifier.height(6.dp))
+                                        // 整块作者区可点：单作者直接搜，多作者弹选择框
                                         Text(
                                             text = "作者：${detail.authors.joinToString(" / ") { it.name }}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.clickable {
+                                                if (detail.authors.size == 1) {
+                                                    onSearchAuthor(detail.contentType, detail.authors.first().name)
+                                                } else {
+                                                    showAuthorPicker = true
+                                                }
+                                            },
                                         )
                                     }
-                                    val meta = listOf(detail.statusDisplay, detail.regionDisplay)
+                                    // 作品类型只有「漫画 / 轻小说」两种，跟连载状态并到同一行
+                                    val typeLabel = if (detail.contentType == ContentType.MANGA) "漫画" else "轻小说"
+                                    val meta = listOf(typeLabel, detail.statusDisplay, detail.regionDisplay)
                                         .filter { it.isNotBlank() }
                                         .joinToString(" · ")
                                     if (meta.isNotBlank()) {
@@ -618,13 +647,38 @@ fun DetailScreen(
 
                             if (detail.brief.isNotBlank()) {
                                 Spacer(Modifier.height(12.dp))
+                                Row(verticalAlignment = Alignment.Top) {
+                                    // 简介放进 SelectionContainer：长按可拖选片段复制
+                                    SelectionContainer(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = detail.brief,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = if (briefExpanded) Int.MAX_VALUE else 3,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(detail.brief))
+                                            snackbarHostState.show("已复制简介")
+                                        },
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.ContentCopy,
+                                            contentDescription = "复制简介",
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
                                 Text(
-                                    text = detail.brief,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = if (briefExpanded) Int.MAX_VALUE else 3,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clickable { briefExpanded = !briefExpanded },
+                                    text = if (briefExpanded) "收起简介" else "展开全部简介",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clickable { briefExpanded = !briefExpanded }
+                                        .padding(top = 2.dp),
                                 )
                             }
 
@@ -765,10 +819,35 @@ fun DetailScreen(
                 }
             }
         }
+        if (showAuthorPicker) {
+        val detail = state.detail
+        AlertDialog(
+            onDismissRequest = { showAuthorPicker = false },
+            title = { Text("选择要搜索的作者") },
+            text = {
+                Column {
+                    detail?.authors?.forEach { author ->
+                        Text(
+                            text = author.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showAuthorPicker = false
+                                    onSearchAuthor(detail.contentType, author.name)
+                                }
+                                .padding(vertical = 10.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAuthorPicker = false }) { Text("取消") }
+            },
+        )
+        }
     }
 }
-
-
 
 /** 找出坐标落在哪个章节卡片上；返回 key（即章节 id），空白处/表头返回 null。 */
 private fun chapterKeyAt(offset: Offset, state: LazyGridState): String? =

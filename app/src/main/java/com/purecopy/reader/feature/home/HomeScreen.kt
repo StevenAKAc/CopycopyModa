@@ -69,6 +69,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil3.compose.AsyncImage
+import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.ui.components.ContentTypeSegmentedBar
 import com.purecopy.reader.core.ui.components.EmptyStateView
 import com.purecopy.reader.core.ui.components.ErrorRetryView
@@ -79,6 +80,9 @@ import com.purecopy.reader.domain.model.HomeFeed
 import com.purecopy.reader.domain.model.WorkSummary
 import com.purecopy.reader.domain.source.ContentSource
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -101,7 +105,13 @@ data class HomeUiState(
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val source: ContentSource,
+    prefs: AppPreferencesRepository,
 ) : ViewModel() {
+
+    /** 大屏模式开关：手机上打开它并横屏，也要走大屏横幅布局 */
+    val largeScreenMode: StateFlow<Boolean> = prefs.settings
+        .map { it.largeScreenMode }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
@@ -237,8 +247,10 @@ fun HomeScreen(
     // 大屏/横屏统一栅格：先定「满宽能放几列」，再反推横向间距，
     // 这样顶部推荐区与下方板块的列边界完全对齐，且右侧不会留缝
     val configuration = LocalConfiguration.current
+    val largeScreenMode by viewModel.largeScreenMode.collectAsState()
+    // 平板横屏，或「手机 + 打开大屏模式 + 横屏」都走大屏栅格
     val isWideLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE &&
-        configuration.smallestScreenWidthDp >= 600
+        (configuration.smallestScreenWidthDp >= 600 || largeScreenMode)
     val metrics = remember(isWideLandscape, configuration.screenWidthDp) {
         if (!isWideLandscape) {
             HomeMetrics(cardWidth = 96.dp, gap = 8.dp, columns = 0)

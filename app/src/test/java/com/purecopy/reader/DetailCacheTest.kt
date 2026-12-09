@@ -93,12 +93,15 @@ class DetailCacheTest {
     }
 
     @Test
-    fun `退出阅读回写续读章节后详情立即更新`() {
+    fun `退出阅读只更新用户的续读章节，不改书源的最新一话`() {
         val c = cache()
         c.put(ContentType.MANGA, detail("a", "作品A", lastChapterId = "c1"), chapters(3).toMap())
         c.updateLastReadChapter(c.keyOf(ContentType.MANGA, "a"), "c3")
 
-        assertEquals("c3", c.peek(c.keyOf(ContentType.MANGA, "a"))!!.detail.lastChapterId)
+        val hit = c.peek(c.keyOf(ContentType.MANGA, "a"))!!
+        assertEquals("c3", hit.lastReadChapterId)
+        // detail.lastChapterId 是「书源最新一话」，被续读覆盖会让没读过的书直接跳到最新话
+        assertEquals("c1", hit.detail.lastChapterId)
     }
 
     @Test

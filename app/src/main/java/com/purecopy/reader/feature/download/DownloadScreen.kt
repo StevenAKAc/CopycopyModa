@@ -158,6 +158,15 @@ class DownloadViewModel @Inject constructor(
     private val rawTasks: StateFlow<List<DownloadTaskEntity>> = downloadManager.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /**
+     * 首次 Room 发射是否已经到达。
+     * 下载管理刚打开时 `groups` 还是初始空值，若直接用「空列表 = 暂无任务」，
+     * 用户会先看到空态再突然刷出内容（实际数据没问题）。
+     */
+    val hasLoaded: StateFlow<Boolean> = rawTasks
+        .map { true }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
     /** Grouped once per Room emission instead of on every recomposition. */
     val groups: StateFlow<List<DownloadWorkGroup>> = rawTasks
         .map { tasks -> withContext(Dispatchers.IO) { groupTasks(tasks) } }
@@ -475,6 +484,7 @@ fun DownloadScreen(
     val context = LocalContext.current
     val groups by viewModel.groups.collectAsState()
     val visibleGroups by viewModel.visibleGroups.collectAsState()
+    val hasLoaded by viewModel.hasLoaded.collectAsState()
     val query by viewModel.query.collectAsState()
     val typeFilter by viewModel.typeFilter.collectAsState()
     val sort by viewModel.sort.collectAsState()
@@ -698,7 +708,12 @@ fun DownloadScreen(
                 }
             }
 
-            if (groups.isEmpty()) {
+            if (groups.isEmpty() && !hasLoaded) {
+                // 第一次数据还没回来，先给加载态，别闪一下「暂无任务」
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else if (groups.isEmpty()) {
                 EmptyStateView(
                     title = "暂无离线下载任务",
                     subtitle = "在任意漫画或轻小说详情页点击右上角下载按钮即可批量缓存",

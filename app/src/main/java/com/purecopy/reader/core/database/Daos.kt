@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -147,6 +148,9 @@ interface ReadingHistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(items: List<ReadingHistoryEntity>)
 
+    @Query("DELETE FROM reading_history WHERE sourceId = :sourceId AND contentType = :contentType AND pathWord = :pathWord")
+    suspend fun deleteOne(sourceId: String, contentType: String, pathWord: String)
+
     @Query("DELETE FROM reading_history")
     suspend fun clearAll()
 }
@@ -176,6 +180,9 @@ interface DownloadTaskDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(task: DownloadTaskEntity)
+
+    @Upsert
+    suspend fun upsertAll(items: List<DownloadTaskEntity>)
 
     @Query("DELETE FROM download_tasks WHERE taskId = :taskId")
     suspend fun deleteById(taskId: String)

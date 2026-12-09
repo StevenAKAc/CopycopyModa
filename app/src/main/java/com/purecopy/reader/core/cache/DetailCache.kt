@@ -58,6 +58,8 @@ class DetailCache internal constructor(
         val fetchedAt: Long = 0L,
         val lastAccessAt: Long = 0L,
         val readMillis: Long = 0L,
+        /** 用户自己的续读章节；不能和 detail.lastChapterId（书源的最新一话）混用 */
+        val lastReadChapterId: String? = null,
     )
 
     data class Entry(
@@ -67,6 +69,8 @@ class DetailCache internal constructor(
         val lastAccessAt: Long,
         val readMillis: Long,
         val approxBytes: Long,
+        /** 用户读到的章节；detail.lastChapterId 是「书源最新话」，两者语义完全不同 */
+        val lastReadChapterId: String? = null,
     ) {
         /** 权重：最近访问（秒级）+ 阅读时长（分钟级封顶）。数值越大越该留下。 */
         val weight: Long
@@ -145,6 +149,7 @@ class DetailCache internal constructor(
             lastAccessAt = now,
             readMillis = previous?.readMillis ?: 0L,
             approxBytes = previous?.approxBytes ?: 0L,
+            lastReadChapterId = previous?.lastReadChapterId,
         )
         entries[key] = entry
         trimLocked()
@@ -190,12 +195,16 @@ class DetailCache internal constructor(
         publishLocked()
     }
 
-    /** 阅读进度变化：让缓存里的「续读章节」立刻跟上，返回详情页时不必等网络。 */
+    /**
+     * 阅读进度变化：记「用户读到哪」。
+     * 千万不要写进 detail.lastChapterId —— 那个字段是书源返回的「最新一话」，
+     * 混用后没有书架/历史的书会被当成「已读到最新话」，续读直接跳到没看过的章节。
+     */
     @Synchronized
     fun updateLastReadChapter(key: String, chapterId: String) {
         val cur = entries[key] ?: return
         val updated = cur.copy(
-            detail = cur.detail.copy(lastChapterId = chapterId),
+            lastReadChapterId = chapterId,
             lastAccessAt = System.currentTimeMillis(),
         )
         entries[key] = updated
@@ -245,6 +254,7 @@ class DetailCache internal constructor(
                     lastAccessAt = saved.lastAccessAt,
                     readMillis = saved.readMillis,
                     approxBytes = file.length(),
+                    lastReadChapterId = saved.lastReadChapterId,
                 )
             }
         }
@@ -267,6 +277,7 @@ class DetailCache internal constructor(
                     fetchedAt = entry.fetchedAt,
                     lastAccessAt = entry.lastAccessAt,
                     readMillis = entry.readMillis,
+                    lastReadChapterId = entry.lastReadChapterId,
                 )
                 val text = json.encodeToString(PersistedEntry.serializer(), payload)
                 val tmp = File(directory, "${fileName(key)}.tmp")

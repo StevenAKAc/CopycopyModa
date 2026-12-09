@@ -197,12 +197,19 @@ class BackupManager @Inject constructor(
         val client = clientManager.buildPlainClient(useProxy = true)
 
         val raw = run {
-            // 依次尝试：新命名 → 旧 Fork 命名（带 _moda）→ 上游命名，升级后云端数据不丢
-            val candidates = listOf(
-                fileUrl,
-                "${dirUrl}${BACKUP_FILE_PREFIX}${BuildConfig.BUILD_TAG}.json",
-                "${dirUrl}${LEGACY_BACKUP_FILE_PREFIX}${BuildConfig.BUILD_TAG}.json",
-            ).distinct()
+            // 旧版本远端目录默认叫 PureCopy，升级后仍要能找到当时的备份
+            val legacyDirUrl = dirUrl
+                .replace("/CopycopyModa", "/PureCopy")
+                .replace("/copycopymoda", "/PureCopy")
+            // 依次尝试：新命名 → 旧目录 → 旧 Fork 命名（带 _moda）→ 上游命名
+            val candidates = buildList {
+                add(fileUrl)
+                if (legacyDirUrl != dirUrl) {
+                    add("${legacyDirUrl}${BACKUP_FILE_PREFIX}${BuildConfig.BACKUP_SUFFIX}.json")
+                }
+                add("${dirUrl}${BACKUP_FILE_PREFIX}${BuildConfig.BUILD_TAG}.json")
+                add("${dirUrl}${LEGACY_BACKUP_FILE_PREFIX}${BuildConfig.BUILD_TAG}.json")
+            }.distinct()
             var lastError: IOException? = null
             for (url in candidates) {
                 val body = client.newCall(

@@ -103,28 +103,33 @@ class DownloadManager @Inject constructor(
             detail.title,
             detail.pathWord,
         )
+        // 先把所有任务一次性写进库，再排 WorkManager：
+        // 逐条「查询 + 写入 + 入队」时，批量下载要几百毫秒到几秒，
+        // 用户这时点进下载管理会看到空列表（或只看到已写完的一部分）。
+        val existingById = dao.getForWork(detail.contentType.name, detail.pathWord).associateBy { it.taskId }
+        val pending = ArrayList<DownloadTaskEntity>(chapters.size)
         for (chapter in chapters) {
             val taskId = "${detail.sourceId}:${detail.contentType.name}:${detail.pathWord}:${chapter.id}"
-            val existing = dao.getById(taskId)
+            val existing = existingById[taskId]
             if (existing?.status == "COMPLETED") continue
-
             val dir = resolveChapterDir(workDir, chapter, existing)
-            dao.upsert(
-                DownloadTaskEntity(
-                    taskId = taskId,
-                    sourceId = detail.sourceId,
-                    contentType = detail.contentType.name,
-                    pathWord = detail.pathWord,
-                    workTitle = detail.title,
-                    cover = detail.cover,
-                    chapterId = chapter.id,
-                    chapterName = chapter.name,
-                    status = "QUEUED",
-                    localDir = dir.absolutePath,
-                )
+            pending += DownloadTaskEntity(
+                taskId = taskId,
+                sourceId = detail.sourceId,
+                contentType = detail.contentType.name,
+                pathWord = detail.pathWord,
+                workTitle = detail.title,
+                cover = detail.cover,
+                chapterId = chapter.id,
+                chapterName = chapter.name,
+                status = "QUEUED",
+                localDir = dir.absolutePath,
             )
-
-            wm.enqueueUniqueWork(taskId, ExistingWorkPolicy.REPLACE, buildRequest(taskId))
+        }
+        if (pending.isEmpty()) return
+        dao.upsertAll(pending)
+        pending.forEach { task ->
+            wm.enqueueUniqueWork(task.taskId, ExistingWorkPolicy.REPLACE, buildRequest(task.taskId))
         }
     }
 

@@ -61,7 +61,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object BookshelfRoute
 @Serializable data object ProfileRoute
 
-@Serializable data class SearchRoute(val initialType: String)
+@Serializable data class SearchRoute(val initialType: String, val initialKeyword: String = "")
 @Serializable data class HomeSectionMoreRoute(val sectionKey: String, val sectionTitle: String)
 @Serializable data class DetailRoute(val contentType: String, val pathWord: String)
 @Serializable data class MangaReaderRoute(
@@ -229,6 +229,7 @@ fun PureCopyRoot() {
                     val type = runCatching { ContentType.valueOf(args.initialType) }.getOrDefault(ContentType.MANGA)
                     SearchScreen(
                         initialType = type,
+                        initialKeyword = args.initialKeyword,
                         onBack = { navController.popBackStack() },
                         onOpenDetail = ::openDetail,
                     )
@@ -242,6 +243,7 @@ fun PureCopyRoot() {
                         onBack = { navController.popBackStack() },
                         onOpenReader = ::openReader,
                         onOpenTag = ::openTag,
+                        onSearchAuthor = { type, name -> navigate(SearchRoute(type.name, name)) },
                     )
                 }
                 composable<TagWorksRoute> { entry ->

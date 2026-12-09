@@ -186,6 +186,10 @@ class LibraryRepository @Inject constructor(
         )
     }
 
+    suspend fun deleteHistory(type: ContentType, pathWord: String) {
+        historyDao.deleteOne(source.sourceId, type.name, pathWord)
+    }
+
     suspend fun clearHistory() = historyDao.clearAll()
 
     /**
