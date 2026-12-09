@@ -120,6 +120,31 @@ class DetailCache internal constructor(
         }
     }
 
+
+    /**
+     * 书源偶发只返回精简详情（例如镜像降级、网页兜底解析），会把「连载状态/地区/更新时间」带成空串。
+     * 这里在写缓存时用旧值补空，避免一次坏响应把已知信息永久抹掉（表现为「重进详情状态就消失了」）。
+     */
+    private fun WorkDetail.keepKnownFields(previous: WorkDetail?): WorkDetail {
+        if (previous == null) return this
+        return copy(
+            alias = alias.ifBlank { previous.alias },
+            brief = brief.ifBlank { previous.brief },
+            statusDisplay = statusDisplay.ifBlank { previous.statusDisplay },
+            regionDisplay = regionDisplay.ifBlank { previous.regionDisplay },
+            updatedAt = updatedAt.ifBlank { previous.updatedAt },
+            lastChapterName = lastChapterName ?: previous.lastChapterName,
+            lastChapterId = lastChapterId ?: previous.lastChapterId,
+            authors = authors.ifEmpty { previous.authors },
+            themes = themes.ifEmpty { previous.themes },
+            popular = if (popular > 0) popular else previous.popular,
+        )
+    }
+
+    /** 用缓存里已知的完整字段补齐一次可能不完整的网络响应，供 UI 直接使用 */
+    fun enrich(key: String, detail: WorkDetail): WorkDetail =
+        detail.keepKnownFields(entries[key]?.detail)
+
     fun keyOf(type: ContentType, pathWord: String): String = "${type.name}:$pathWord"
 
     @Synchronized
@@ -143,7 +168,7 @@ class DetailCache internal constructor(
         val now = System.currentTimeMillis()
         val previous = entries[key]
         val entry = Entry(
-            detail = detail,
+            detail = detail.keepKnownFields(previous?.detail),
             chaptersByGroup = chaptersByGroup,
             fetchedAt = now,
             lastAccessAt = now,
@@ -173,7 +198,10 @@ class DetailCache internal constructor(
     @Synchronized
     fun updateDetail(key: String, detail: WorkDetail) {
         val cur = entries[key] ?: return
-        val updated = cur.copy(detail = detail, fetchedAt = System.currentTimeMillis())
+        val updated = cur.copy(
+            detail = detail.keepKnownFields(cur.detail),
+            fetchedAt = System.currentTimeMillis(),
+        )
         entries[key] = updated
         persist(updated, key)
         publishLocked()

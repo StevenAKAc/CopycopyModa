@@ -149,4 +149,25 @@ class DetailCacheTest {
         assertEquals("漫画版", c.peek(c.keyOf(ContentType.MANGA, "same"))!!.detail.title)
         assertEquals("小说版", c.peek(c.keyOf(ContentType.NOVEL, "same"))!!.detail.title)
     }
+
+    @Test
+    fun `网络回精简详情时不应抹掉已知的状态与更新时间`() {
+        val c = cache()
+        c.put(
+            ContentType.MANGA,
+            detail("a", "作品A", lastChapterId = "c1").copy(
+                statusDisplay = "连载中",
+                regionDisplay = "日本",
+                updatedAt = "2026-12-08 10:00:00",
+            ),
+            chapters(1).toMap(),
+        )
+        // 兜底解析回来的详情：状态/地区/更新时间全空
+        c.updateDetail(c.keyOf(ContentType.MANGA, "a"), detail("a", "作品A"))
+
+        val hit = c.peek(c.keyOf(ContentType.MANGA, "a"))!!
+        assertEquals("连载中", hit.detail.statusDisplay)
+        assertEquals("日本", hit.detail.regionDisplay)
+        assertEquals("2026-12-08 10:00:00", hit.detail.updatedAt)
+    }
 }

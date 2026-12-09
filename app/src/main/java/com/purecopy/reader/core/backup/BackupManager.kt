@@ -5,6 +5,8 @@ import com.purecopy.reader.core.database.BookshelfDao
 import com.purecopy.reader.core.database.BookshelfFolderDao
 import com.purecopy.reader.core.database.BookshelfFolderEntity
 import com.purecopy.reader.core.database.BookshelfEntity
+import com.purecopy.reader.core.database.ReadingSessionDao
+import com.purecopy.reader.core.database.ReadingSessionEntity
 import com.purecopy.reader.core.database.ReadingHistoryDao
 import com.purecopy.reader.core.database.ReadingHistoryEntity
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
@@ -61,10 +63,13 @@ data class PureCopyBackupPayload(
     /** 书架文件夹结构（v2 起）：没有它，恢复后书会指向不存在的文件夹。 */
     val folders: List<BookshelfFolderEntity> = emptyList(),
     val history: List<ReadingHistoryEntity> = emptyList(),
+    /** v3 起：阅读时长会话（唯一时间来源），没有它恢复后统计会归零 */
+    val readingSessions: List<ReadingSessionEntity> = emptyList(),
     val preferences: BackupPreferencesSnapshot = BackupPreferencesSnapshot(),
 )
 
 data class RestoreSummary(
+    val sessionsMerged: Int = 0,
     val bookshelfMerged: Int,
     val historyMerged: Int,
     val foldersMerged: Int = 0,
@@ -75,9 +80,13 @@ class BackupManager @Inject constructor(
     private val bookshelfDao: BookshelfDao,
     private val historyDao: ReadingHistoryDao,
     private val folderDao: BookshelfFolderDao,
+    private val sessionDao: ReadingSessionDao,
     private val prefs: AppPreferencesRepository,
     private val clientManager: NetworkClientManager,
 ) {
+    /** 备份里只带最近 2 年的会话，避免文件无限增长 */
+    private val SESSION_RETENTION_CUTOFF = System.currentTimeMillis() - 730L * 24 * 3600 * 1000
+
     private val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
@@ -87,11 +96,12 @@ class BackupManager @Inject constructor(
     suspend fun exportJson(): String {
         val settings = prefs.current()
         val payload = PureCopyBackupPayload(
-            schemaVersion = 2,
+            schemaVersion = 3,
             exportedAt = System.currentTimeMillis(),
             bookshelf = bookshelfDao.getAll(),
             folders = folderDao.getAll(),
             history = historyDao.getAll(),
+            readingSessions = sessionDao.getAll().filter { it.startedAt >= SESSION_RETENTION_CUTOFF },
             preferences = BackupPreferencesSnapshot(
                 themeMode = settings.themeMode,
                 dynamicColor = settings.dynamicColor,
@@ -127,9 +137,11 @@ class BackupManager @Inject constructor(
         val normalized = normalizeFolderIds(payload.bookshelf, validFolderIds)
         val mergedShelf = mergeBookshelf(bookshelfDao.getAll(), normalized)
         val mergedHistory = mergeHistory(historyDao.getAll(), payload.history)
+        val sessionsToAdd = mergeSessions(sessionDao.getAll(), payload.readingSessions)
 
         bookshelfDao.upsertAll(mergedShelf)
         historyDao.upsertAll(mergedHistory)
+        if (sessionsToAdd.isNotEmpty()) sessionDao.insertAll(sessionsToAdd)
 
         val p = payload.preferences
         prefs.restoreReaderAndAppearance(
@@ -157,6 +169,7 @@ class BackupManager @Inject constructor(
         }
 
         return RestoreSummary(
+            sessionsMerged = sessionsToAdd.size,
             bookshelfMerged = payload.bookshelf.size,
             historyMerged = payload.history.size,
             foldersMerged = payload.folders.size,
@@ -318,6 +331,18 @@ class BackupManager @Inject constructor(
                 map[key] = if (cur == null || item.readAt >= cur.readAt) item else cur
             }
             return map.values.toList()
+        }
+
+        /**
+         * 会话按「类型 + 作品 + 开始时间」去重：
+         * 重复恢复同一份备份不会把阅读时长翻倍。
+         */
+        fun mergeSessions(
+            local: List<ReadingSessionEntity>,
+            incoming: List<ReadingSessionEntity>,
+        ): List<ReadingSessionEntity> {
+            val seen = local.mapTo(HashSet()) { "${it.contentType}|${it.pathWord}|${it.startedAt}" }
+            return incoming.filter { seen.add("${it.contentType}|${it.pathWord}|${it.startedAt}") }
         }
     }
 }

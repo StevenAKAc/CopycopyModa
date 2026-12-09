@@ -1,6 +1,6 @@
 package com.purecopy.reader
 
-import com.purecopy.reader.core.text.FriendlyTime
+import com.purecopy.reader.core.time.FriendlyTime
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.time.LocalDate

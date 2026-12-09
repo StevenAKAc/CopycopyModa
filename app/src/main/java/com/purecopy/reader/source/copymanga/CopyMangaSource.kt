@@ -534,7 +534,11 @@ class CopyMangaSource @Inject constructor(
                 CopyMangaParser.parseNovelDetail(results, t2s)
             }
         }
-        detailCache.put(cacheKey, detail)
+        // 只有「看起来完整」的详情才进内存缓存：
+        // 镜像降级或网页兜底时字段可能缺斤少两，缓存住会让问题持续 5 分钟
+        if (detail.statusDisplay.isNotBlank() || detail.updatedAt.isNotBlank()) {
+            detailCache.put(cacheKey, detail)
+        }
         return detail
     }
 

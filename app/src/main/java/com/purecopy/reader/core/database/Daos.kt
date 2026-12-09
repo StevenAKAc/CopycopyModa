@@ -190,3 +190,171 @@ interface DownloadTaskDao {
     @Query("DELETE FROM download_tasks")
     suspend fun clearAll()
 }
+
+/** 阅读历史 + 时间指标（首次 / 上次 / 累计），由 reading_sessions 聚合而来。 */
+data class HistoryWithTime(
+    val sourceId: String,
+    val contentType: String,
+    val pathWord: String,
+    val title: String,
+    val cover: String,
+    val chapterName: String,
+    val readAt: Long,
+    val firstReadAt: Long?,
+    val lastReadAt: Long?,
+    val totalReadMillis: Long,
+    val sessionCount: Int,
+)
+
+data class TypeStatRow(
+    val contentType: String,
+    val works: Int,
+    val sessions: Int,
+    val totalMillis: Long,
+    val firstAt: Long?,
+    val lastAt: Long?,
+)
+
+data class DailyStatRow(
+    val day: String,
+    val contentType: String,
+    val totalMillis: Long,
+)
+
+data class TopWorkRow(
+    val contentType: String,
+    val pathWord: String,
+    val title: String,
+    val cover: String,
+    val totalMillis: Long,
+    val sessions: Int,
+    val firstAt: Long,
+    val lastAt: Long,
+)
+
+@Dao
+interface ReadingSessionDao {
+    @Insert
+    suspend fun insert(session: ReadingSessionEntity): Long
+
+    @Insert
+    suspend fun insertAll(sessions: List<ReadingSessionEntity>)
+
+    @Query("SELECT COUNT(*) FROM reading_sessions")
+    suspend fun count(): Int
+
+    @Query("SELECT * FROM reading_sessions ORDER BY startedAt ASC")
+    suspend fun getAll(): List<ReadingSessionEntity>
+
+    /** 有数据的自然年（本地时区），用于年度切换 */
+    @Query(
+        """
+        SELECT DISTINCT CAST(strftime('%Y', startedAt / 1000, 'unixepoch', 'localtime') AS INTEGER) AS year
+        FROM reading_sessions
+        ORDER BY year DESC
+        """
+    )
+    fun observeYears(): Flow<List<Int>>
+
+    @Query("DELETE FROM reading_sessions")
+    suspend fun clearAll()
+
+    @Query("DELETE FROM reading_sessions WHERE startedAt < :before")
+    suspend fun deleteOlderThan(before: Long)
+
+    /**
+     * 历史列表：一条 SQL 同时给出首次/上次阅读时间与累计时长，
+     * 避免「历史一套数、统计页另一套数」。
+     */
+    @Query(
+        """
+        SELECT h.sourceId AS sourceId,
+               h.contentType AS contentType,
+               h.pathWord AS pathWord,
+               h.title AS title,
+               h.cover AS cover,
+               h.chapterName AS chapterName,
+               h.readAt AS readAt,
+               MIN(s.startedAt) AS firstReadAt,
+               MAX(s.endedAt) AS lastReadAt,
+               IFNULL(SUM(s.durationMillis), 0) AS totalReadMillis,
+               COUNT(s.id) AS sessionCount
+        FROM reading_history h
+        LEFT JOIN reading_sessions s
+               ON s.sourceId = h.sourceId
+              AND s.contentType = h.contentType
+              AND s.pathWord = h.pathWord
+        GROUP BY h.sourceId, h.contentType, h.pathWord
+        ORDER BY h.readAt DESC
+        LIMIT 500
+        """
+    )
+    fun observeHistoryWithTime(): Flow<List<HistoryWithTime>>
+
+    @Query(
+        """
+        SELECT contentType AS contentType,
+               COUNT(DISTINCT pathWord) AS works,
+               COUNT(*) AS sessions,
+               IFNULL(SUM(durationMillis), 0) AS totalMillis,
+               MIN(startedAt) AS firstAt,
+               MAX(endedAt) AS lastAt
+        FROM reading_sessions
+        WHERE startedAt >= :fromMillis AND startedAt < :toMillis
+        GROUP BY contentType
+        """
+    )
+    fun observeTypeStats(fromMillis: Long, toMillis: Long): Flow<List<TypeStatRow>>
+
+    @Query(
+        """
+        SELECT date(startedAt / 1000, 'unixepoch', 'localtime') AS day,
+               contentType AS contentType,
+               IFNULL(SUM(durationMillis), 0) AS totalMillis
+        FROM reading_sessions
+        WHERE startedAt >= :fromMillis AND startedAt < :toMillis
+        GROUP BY day, contentType
+        ORDER BY day ASC
+        """
+    )
+    fun observeDailyStats(fromMillis: Long, toMillis: Long): Flow<List<DailyStatRow>>
+
+    @Query(
+        """
+        SELECT contentType AS contentType,
+               pathWord AS pathWord,
+               title AS title,
+               cover AS cover,
+               IFNULL(SUM(durationMillis), 0) AS totalMillis,
+               COUNT(*) AS sessions,
+               MIN(startedAt) AS firstAt,
+               MAX(endedAt) AS lastAt
+        FROM reading_sessions
+        WHERE startedAt >= :fromMillis AND startedAt < :toMillis
+        GROUP BY contentType, pathWord
+        ORDER BY totalMillis DESC
+        LIMIT :limit
+        """
+    )
+    fun observeTopWorks(fromMillis: Long, toMillis: Long, limit: Int): Flow<List<TopWorkRow>>
+
+    /** 导出用：一次性取全部作品的时间汇总 */
+    @Query(
+        """
+        SELECT contentType AS contentType,
+               pathWord AS pathWord,
+               title AS title,
+               cover AS cover,
+               IFNULL(SUM(durationMillis), 0) AS totalMillis,
+               COUNT(*) AS sessions,
+               MIN(startedAt) AS firstAt,
+               MAX(endedAt) AS lastAt
+        FROM reading_sessions
+        WHERE startedAt >= :fromMillis AND startedAt < :toMillis
+        GROUP BY contentType, pathWord
+        ORDER BY totalMillis DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun getTopWorks(fromMillis: Long, toMillis: Long, limit: Int): List<TopWorkRow>
+}

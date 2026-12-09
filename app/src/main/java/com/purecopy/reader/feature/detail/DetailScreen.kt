@@ -104,7 +104,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.derivedStateOf
-import com.purecopy.reader.core.text.FriendlyTime
+import com.purecopy.reader.core.time.FriendlyTime
 
 data class DetailUiState(
     val isLoading: Boolean = true,
@@ -184,6 +184,8 @@ class DetailViewModel @Inject constructor(
                 .onSuccess { detail ->
                     val firstGroup = detail.groups.firstOrNull()?.pathWord ?: "default"
                     // 静默核对：远端没有变化就沿用缓存目录，避免每次进详情都多打一次目录请求
+                    // 网络偶发只回精简详情：用缓存里的已知字段补齐后再展示/落缓存
+                    val resolvedDetail = detailCache.enrich(key, detail)
                     val changed = cached == null ||
                         cached.detail.lastChapterId != detail.lastChapterId ||
                         cached.detail.updatedAt != detail.updatedAt
@@ -194,7 +196,7 @@ class DetailViewModel @Inject constructor(
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            detail = detail,
+                            detail = resolvedDetail,
                             selectedGroup = keepGroup,
                             lastReadChapterId = lastId ?: cached?.lastReadChapterId,
                             lastReadChapterName = lastName,
@@ -203,7 +205,7 @@ class DetailViewModel @Inject constructor(
                     if (changed || _uiState.value.chapters.isEmpty()) {
                         loadChapters(detail.contentType, detail.pathWord, keepGroup)
                     } else {
-                        detailCache.updateDetail(key, detail)
+                        detailCache.updateDetail(key, resolvedDetail)
                     }
                 }
                 .onFailure { err ->

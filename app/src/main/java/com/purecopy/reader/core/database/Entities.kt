@@ -1,6 +1,7 @@
 package com.purecopy.reader.core.database
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import kotlinx.serialization.Serializable
 
@@ -85,4 +86,32 @@ data class DownloadTaskEntity(
     val errorMessage: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
+)
+
+/**
+ * 阅读时长会话：**唯一的时间事实来源**。
+ *
+ * 每次进入阅读器到退出记一条（不足 10 秒的误触不记）。
+ * 统计、历史列表的时间指标、热力图、导出全部由这张表聚合得出，不再各自维护计数器，
+ * 避免出现「历史说读了 3 小时、统计页说 5 小时」这类数据冲突。
+ */
+@Serializable
+@Entity(
+    tableName = "reading_sessions",
+    indices = [
+        Index("startedAt"),
+        Index(value = ["contentType", "pathWord"]),
+    ],
+)
+data class ReadingSessionEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0,
+    val sourceId: String = "copymanga",
+    val contentType: String,
+    val pathWord: String,
+    val title: String = "",
+    val cover: String = "",
+    val startedAt: Long,
+    val endedAt: Long,
+    val durationMillis: Long,
 )

@@ -9,8 +9,9 @@ import androidx.room.RoomDatabase
         BookshelfFolderEntity::class,
         ReadingHistoryEntity::class,
         DownloadTaskEntity::class,
+        ReadingSessionEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class PureCopyDatabase : RoomDatabase() {
@@ -18,4 +19,5 @@ abstract class PureCopyDatabase : RoomDatabase() {
     abstract fun bookshelfFolderDao(): BookshelfFolderDao
     abstract fun readingHistoryDao(): ReadingHistoryDao
     abstract fun downloadTaskDao(): DownloadTaskDao
+    abstract fun readingSessionDao(): ReadingSessionDao
 }

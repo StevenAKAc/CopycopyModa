@@ -30,3 +30,32 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
         )
     }
 }
+
+/**
+ * v3：新增 reading_sessions（阅读时长的唯一事实来源）。
+ * 只加表，不动既有表，老数据完整保留；时间指标从这一刻开始累计。
+ */
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `reading_sessions` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `sourceId` TEXT NOT NULL,
+                `contentType` TEXT NOT NULL,
+                `pathWord` TEXT NOT NULL,
+                `title` TEXT NOT NULL,
+                `cover` TEXT NOT NULL,
+                `startedAt` INTEGER NOT NULL,
+                `endedAt` INTEGER NOT NULL,
+                `durationMillis` INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_reading_sessions_startedAt` ON `reading_sessions` (`startedAt`)")
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_reading_sessions_contentType_pathWord` " +
+                "ON `reading_sessions` (`contentType`, `pathWord`)"
+        )
+    }
+}

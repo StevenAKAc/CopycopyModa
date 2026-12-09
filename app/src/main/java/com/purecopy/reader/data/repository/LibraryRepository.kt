@@ -6,6 +6,12 @@ import com.purecopy.reader.core.database.BookshelfEntity
 import com.purecopy.reader.core.database.BookshelfFolderDao
 import com.purecopy.reader.core.database.BookshelfFolderEntity
 import com.purecopy.reader.core.database.DownloadTaskDao
+import com.purecopy.reader.core.database.DailyStatRow
+import com.purecopy.reader.core.database.HistoryWithTime
+import com.purecopy.reader.core.database.ReadingSessionDao
+import com.purecopy.reader.core.database.ReadingSessionEntity
+import com.purecopy.reader.core.database.TopWorkRow
+import com.purecopy.reader.core.database.TypeStatRow
 import com.purecopy.reader.core.database.ReadingHistoryDao
 import com.purecopy.reader.core.database.ReadingHistoryEntity
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
@@ -43,6 +49,7 @@ class LibraryRepository @Inject constructor(
     private val folderDao: BookshelfFolderDao,
     private val historyDao: ReadingHistoryDao,
     private val downloadTaskDao: DownloadTaskDao,
+    private val sessionDao: ReadingSessionDao,
     private val source: ContentSource,
     private val prefs: AppPreferencesRepository,
 ) {
@@ -184,6 +191,31 @@ class LibraryRepository @Inject constructor(
             position = position,
             updatedAt = now,
         )
+    }
+
+    // ---- 阅读时长（唯一事实来源：reading_sessions） ----
+
+    fun observeHistoryWithTime(): Flow<List<HistoryWithTime>> = sessionDao.observeHistoryWithTime()
+
+    fun observeTypeStats(fromMillis: Long, toMillis: Long): Flow<List<TypeStatRow>> =
+        sessionDao.observeTypeStats(fromMillis, toMillis)
+
+    fun observeDailyStats(fromMillis: Long, toMillis: Long): Flow<List<DailyStatRow>> =
+        sessionDao.observeDailyStats(fromMillis, toMillis)
+
+    fun observeTopWorks(fromMillis: Long, toMillis: Long, limit: Int = 10): Flow<List<TopWorkRow>> =
+        sessionDao.observeTopWorks(fromMillis, toMillis, limit)
+
+    fun observeReadingYears(): Flow<List<Int>> = sessionDao.observeYears()
+
+    suspend fun getReadingSessions(): List<ReadingSessionEntity> = sessionDao.getAll()
+
+    suspend fun getWorkTimeRows(fromMillis: Long, toMillis: Long, limit: Int = 1000): List<TopWorkRow> =
+        sessionDao.getTopWorks(fromMillis, toMillis, limit)
+
+    suspend fun importReadingSessions(sessions: List<ReadingSessionEntity>) {
+        if (sessions.isEmpty()) return
+        sessionDao.insertAll(sessions)
     }
 
     suspend fun deleteHistory(type: ContentType, pathWord: String) {

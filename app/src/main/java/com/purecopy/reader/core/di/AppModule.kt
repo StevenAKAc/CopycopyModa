@@ -6,8 +6,10 @@ import com.purecopy.reader.core.database.BookshelfDao
 import com.purecopy.reader.core.database.BookshelfFolderDao
 import com.purecopy.reader.core.database.DownloadTaskDao
 import com.purecopy.reader.core.database.MIGRATION_1_2
+import com.purecopy.reader.core.database.MIGRATION_2_3
 import com.purecopy.reader.core.database.PureCopyDatabase
 import com.purecopy.reader.core.database.ReadingHistoryDao
+import com.purecopy.reader.core.database.ReadingSessionDao
 import com.purecopy.reader.domain.source.ContentSource
 import com.purecopy.reader.source.copymanga.CopyMangaSource
 import dagger.Binds
@@ -29,8 +31,11 @@ object DatabaseModule {
             context,
             PureCopyDatabase::class.java,
             "purecopy.db",
-        ).addMigrations(MIGRATION_1_2).fallbackToDestructiveMigration().build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).fallbackToDestructiveMigration().build()
     }
+
+    @Provides
+    fun provideReadingSessionDao(db: PureCopyDatabase): ReadingSessionDao = db.readingSessionDao()
 
     @Provides
     fun provideBookshelfDao(db: PureCopyDatabase): BookshelfDao = db.bookshelfDao()

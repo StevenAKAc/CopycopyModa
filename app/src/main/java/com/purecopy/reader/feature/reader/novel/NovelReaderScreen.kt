@@ -100,6 +100,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil3.compose.AsyncImage
 import com.purecopy.reader.core.cache.DetailCache
+import com.purecopy.reader.core.time.ReadingTimeTracker
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.datastore.AppSettings
 import com.purecopy.reader.core.datastore.NovelPageMode
@@ -141,6 +142,7 @@ class NovelReaderViewModel @Inject constructor(
     private val libraryRepository: LibraryRepository,
     private val prefs: AppPreferencesRepository,
     private val detailCache: DetailCache,
+    private val readingTimeTracker: ReadingTimeTracker,
     private val silentUpdateScheduler: SilentUpdateScheduler,
 ) : ViewModel() {
 
@@ -250,9 +252,11 @@ class NovelReaderViewModel @Inject constructor(
         if (startedAt > 0L) {
             sessionStartedAt = 0L
             if (pathWord.isNotBlank()) {
-                detailCache.recordReadSession(
+                readingTimeTracker.record(
                     type = ContentType.NOVEL,
                     pathWord = pathWord,
+                    title = workTitle,
+                    cover = workCover,
                     millis = SystemClock.elapsedRealtime() - startedAt,
                 )
             }

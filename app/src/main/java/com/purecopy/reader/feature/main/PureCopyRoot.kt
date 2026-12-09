@@ -47,6 +47,7 @@ import com.purecopy.reader.feature.profile.DetailCacheSettingsScreen
 import com.purecopy.reader.feature.profile.NetworkToolboxScreen
 import com.purecopy.reader.feature.profile.ProfileScreen
 import com.purecopy.reader.feature.profile.HistoryScreen
+import com.purecopy.reader.feature.profile.ReadingStatsScreen
 import com.purecopy.reader.feature.rank.RankScreen
 import com.purecopy.reader.feature.reader.manga.MangaReaderScreen
 import com.purecopy.reader.feature.reader.novel.NovelReaderScreen
@@ -80,6 +81,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object NetworkToolboxRoute
 @Serializable data object BackupWebDavRoute
 @Serializable data object HistoryRoute
+@Serializable data object ReadingStatsRoute
 @Serializable data object CacheSettingsRoute
 @Serializable data class TagWorksRoute(
     val contentType: String,
@@ -220,6 +222,7 @@ fun PureCopyRoot() {
                         onOpenNetworkToolbox = { navigate(NetworkToolboxRoute) },
                         onOpenBackup = { navigate(BackupWebDavRoute) },
                         onOpenHistory = { navigate(HistoryRoute) },
+                        onOpenStats = { navigate(ReadingStatsRoute) },
                         onOpenCacheSettings = { navigate(CacheSettingsRoute) },
                         onOpenDetail = ::openDetail,
                     )
@@ -291,6 +294,9 @@ fun PureCopyRoot() {
                         onBack = { navController.popBackStack() },
                         onOpenDetail = ::openDetail,
                     )
+                }
+                composable<ReadingStatsRoute> {
+                    ReadingStatsScreen(onBack = { navController.popBackStack() })
                 }
                 composable<CacheSettingsRoute> {
                     DetailCacheSettingsScreen(onBack = { navController.popBackStack() })

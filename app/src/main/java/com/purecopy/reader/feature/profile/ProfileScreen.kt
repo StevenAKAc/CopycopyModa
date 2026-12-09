@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.automirrored.rounded.Logout
@@ -191,6 +192,7 @@ fun ProfileScreen(
     onOpenNetworkToolbox: () -> Unit,
     onOpenBackup: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenStats: () -> Unit,
     onOpenCacheSettings: () -> Unit,
     onOpenDetail: (ContentType, String) -> Unit,
     viewModel: ProfileViewModel = hiltViewModel(),
@@ -303,6 +305,12 @@ fun ProfileScreen(
                     supportingContent = { Text("共 ${history.size} 条 · 清空等操作在二级页完成") },
                     leadingContent = { Icon(Icons.Rounded.History, contentDescription = null) },
                     modifier = Modifier.clickable(onClick = onOpenHistory),
+                )
+                ListItem(
+                    headlineContent = { Text("阅读统计") },
+                    supportingContent = { Text("漫画/小说分开计时 · 累计时长 · 阅读热力图") },
+                    leadingContent = { Icon(Icons.Rounded.Insights, contentDescription = null) },
+                    modifier = Modifier.clickable(onClick = onOpenStats),
                 )
                 ListItem(
                     headlineContent = { Text("详情缓存") },

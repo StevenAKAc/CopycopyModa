@@ -245,7 +245,7 @@ fun BackupWebDavScreen(
         ) {
             Text("本地 JSON 备份", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text(
-                text = "包含书架、阅读进度、阅读历史与排版偏好（不含拷贝账号密码）。导入时按最新时间戳智能合并。",
+                text = "包含书架、阅读进度、阅读历史、阅读时长记录与排版偏好（不含拷贝账号密码）。导入时按最新时间戳智能合并，重复导入不会把时长翻倍。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

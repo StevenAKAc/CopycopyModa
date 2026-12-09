@@ -1,4 +1,4 @@
-package com.purecopy.reader.core.text
+package com.purecopy.reader.core.time
 
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit

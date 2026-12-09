@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Platform-Android%208.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.0-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin 2.0" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose%20M3-4285F4?logo=jetpackcompose&logoColor=white" alt="Compose M3" />
-  <img src="https://img.shields.io/badge/Version-v1.2.2-blue" alt="v1.2.2" />
+  <img src="https://img.shields.io/badge/Version-v1.3.0-blue" alt="v1.3.0" />
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License" />
 </p>
 
@@ -31,6 +31,7 @@
 
 > 带「＋」的条目为本 Fork 相对上游新增或重做的部分，完整清单见下方[相对上游的改动](#相对上游的改动)。
 
+- **阅读统计**＋：以 `reading_sessions` 单一时间源**按自然年统计**（跨年度不混算，可切年份）——总时长、累计作品/次数/活跃天数、漫画与小说分开占比、整年 GitHub 式热力图、读得最久的作品；支持导出 CSV（Excel 直接打开）。
 - **平板横屏首页**＋：横幅收在左上角（高度≈两个书格，竖向封面完整显示），右侧「推荐」两行、列边界与下方板块对齐（大屏横屏统一栅格，不再重复列出「推荐」板块，板块数量不足时自动补拉），信息密度更高；竖屏与手机沿用原有单列大图。
 - **纯净无广告**：彻底去除开屏广告、信息流广告与冗余弹窗，采用「首页 / 分类 / 排行 / 书架 / 我的」经典五栏结构与 Material 3 动态取色/深色模式。
 - **漫画 + 轻小说双支持**：顶部一键切换漫画与轻小说；首页支持横屏人物轮播、板块折叠收起与「更多」无限分页浏览。
