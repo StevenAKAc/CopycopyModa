@@ -56,12 +56,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import android.os.SystemClock
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -84,6 +86,7 @@ import com.purecopy.reader.domain.model.WorkDetail
 import com.purecopy.reader.domain.source.ContentSource
 import com.purecopy.reader.feature.download.DownloadManager
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -104,7 +107,18 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.derivedStateOf
-import com.purecopy.reader.core.time.FriendlyTime
+import androidx.compose.ui.layout.onGloballyPositioned
+
+/**
+ * 「盲点」防误触窗口：内容真正落到屏幕上之后的这段时间里，不接受「进阅读器」的点击。
+ *
+ * 秒开的页面（缓存命中）用户是看着按钮去点的，窗口要短；等过网络的页面，用户很可能在
+ * 加载期间就补点了一下，窗口要长一些才挡得住。
+ */
+private const val INSTANT_ARM_MS = 300L
+private const val LATE_ARM_MS = 600L
+/** 内容出现得比首帧晚这么多，就算「等过网络」。 */
+private const val LATE_CONTENT_MS = 250L
 
 data class DetailUiState(
     val isLoading: Boolean = true,
@@ -116,6 +130,8 @@ data class DetailUiState(
     val isCollected: Boolean = false,
     val lastReadChapterId: String? = null,
     val lastReadChapterName: String? = null,
+    /** 本地进度（历史 / 书架）是否已读入内存；false 时不允许退回第一话 */
+    val resumeReady: Boolean = false,
     val downloadMode: Boolean = false,
     val selectedForDownload: Set<String> = emptySet(),
     val downloadedIds: Set<String> = emptySet(),
@@ -154,41 +170,55 @@ class DetailViewModel @Inject constructor(
                     chapters = cachedChapters,
                     isLoadingChapters = cachedChapters.isEmpty(),
                     lastReadChapterId = cached.lastReadChapterId,
+                    // 缓存里的续读章节只是临时值，等下面读完本地库再定论
+                    resumeReady = false,
                     error = null,
+                )
+            }
+        } else {
+            _uiState.update { it.copy(resumeReady = false) }
+        }
+
+        observeLibrary(type, pathWord)
+
+        // ① 本地进度：一次本地库查询，毫秒级返回。
+        //    必须和网络详情分开，否则「进度」要等详情请求回来才落进 UI，
+        //    期间按钮退化成「开始阅读 · 第一话」，点了就从头读、还会覆盖真实进度。
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = cached == null, error = null) }
+            val resume = runCatching { readResume(type, pathWord) }
+            _uiState.update {
+                val known = resume.getOrNull()
+                it.copy(
+                    // 本地库读成功就完全以它为准（清过历史时不该再把缓存里的旧值当续读）
+                    lastReadChapterId = if (resume.isSuccess) {
+                        known?.chapterId
+                    } else {
+                        cached?.lastReadChapterId ?: it.lastReadChapterId
+                    },
+                    lastReadChapterName = if (resume.isSuccess) {
+                        known?.chapterName?.ifBlank { null }
+                    } else {
+                        it.lastReadChapterName
+                    },
+                    // 读失败也要置位：否则按钮会一直禁用到下次进入
+                    resumeReady = true,
                 )
             }
         }
 
+        // ② 网络详情：静默核对，不阻塞首屏，也不再改写上面的续读字段
         viewModelScope.launch {
-            launch {
-                libraryRepository.observeIsCollected(type, pathWord).collect { collected ->
-                    _uiState.update { it.copy(isCollected = collected) }
-                }
-            }
-            launch {
-                downloadManager.observeForWork(type, pathWord).collect { tasks: List<DownloadTaskEntity> ->
-                    val done = tasks.filter { it.status == "COMPLETED" }.map { it.chapterId }.toSet()
-                    _uiState.update { it.copy(downloadedIds = done) }
-                }
-            }
-        }
-
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = cached == null, error = null) }
-            val history = libraryRepository.getHistoryItem(type, pathWord)
-            val shelf = libraryRepository.getBookshelfItem(type, pathWord)
-            val lastId = shelf?.lastReadChapterId?.ifBlank { null } ?: history?.chapterId
-            val lastName = shelf?.lastReadChapterName?.ifBlank { null } ?: history?.chapterName
-
             runCatching { source.getWorkDetail(type, pathWord) }
                 .onSuccess { detail ->
                     val firstGroup = detail.groups.firstOrNull()?.pathWord ?: "default"
                     // 静默核对：远端没有变化就沿用缓存目录，避免每次进详情都多打一次目录请求
                     // 网络偶发只回精简详情：用缓存里的已知字段补齐后再展示/落缓存
                     val resolvedDetail = detailCache.enrich(key, detail)
+                    // 用补齐后的值比较：精简响应不该被当成「远端有变化」而重拉目录
                     val changed = cached == null ||
-                        cached.detail.lastChapterId != detail.lastChapterId ||
-                        cached.detail.updatedAt != detail.updatedAt
+                        cached.detail.lastChapterId != resolvedDetail.lastChapterId ||
+                        cached.detail.updatedAt != resolvedDetail.updatedAt
                     // 缓存里记录的分卷可能已被远端删掉，落到不存在的分卷会直接报错
                     val keepGroup = _uiState.value.selectedGroup
                         .takeIf { g -> detail.groups.any { it.pathWord == g } }
@@ -198,14 +228,17 @@ class DetailViewModel @Inject constructor(
                             isLoading = false,
                             detail = resolvedDetail,
                             selectedGroup = keepGroup,
-                            lastReadChapterId = lastId ?: cached?.lastReadChapterId,
-                            lastReadChapterName = lastName,
                         )
                     }
+                    // 核对成功就写回：以前只在「远端无变化」分支写缓存，
+                    // 精简响应留下的空字段（状态 / 更新时间）会一直跟着缓存，重进还是空
+                    detailCache.refreshDetail(
+                        type = detail.contentType,
+                        detail = resolvedDetail,
+                        fallbackChapters = cached?.chaptersByGroup.orEmpty(),
+                    )
                     if (changed || _uiState.value.chapters.isEmpty()) {
                         loadChapters(detail.contentType, detail.pathWord, keepGroup)
-                    } else {
-                        detailCache.updateDetail(key, resolvedDetail)
                     }
                 }
                 .onFailure { err ->
@@ -220,6 +253,48 @@ class DetailViewModel @Inject constructor(
                 }
         }
     }
+
+    /** 收藏状态与下载进度：与详情请求无关，单独订阅，进页面就开始跟。 */
+    private var libraryKey: String = ""
+    private var libraryJob: Job? = null
+
+    private fun observeLibrary(type: ContentType, pathWord: String) {
+        val key = "${type.name}:$pathWord"
+        if (libraryKey == key && libraryJob?.isActive == true) return
+        libraryKey = key
+        libraryJob?.cancel()
+        libraryJob = viewModelScope.launch {
+            launch {
+                libraryRepository.observeIsCollected(type, pathWord).collect { collected ->
+                    _uiState.update { it.copy(isCollected = collected) }
+                }
+            }
+            launch {
+                downloadManager.observeForWork(type, pathWord).collect { tasks: List<DownloadTaskEntity> ->
+                    val done = tasks.filter { it.status == "COMPLETED" }.map { it.chapterId }.toSet()
+                    _uiState.update { it.copy(downloadedIds = done) }
+                }
+            }
+        }
+    }
+
+    /**
+     * 上次读到哪：阅读历史是唯一写入口（阅读器退出时落库），书架上的进度跟它同源，
+     * 只作为历史被单独删掉时的兜底。
+     */
+    private suspend fun readResume(type: ContentType, pathWord: String): Resume? {
+        val history = libraryRepository.getHistoryItem(type, pathWord)
+        val shelf = libraryRepository.getBookshelfItem(type, pathWord)
+        val id = history?.chapterId?.ifBlank { null } ?: shelf?.lastReadChapterId?.ifBlank { null }
+        val name = if (history?.chapterId?.ifBlank { null } != null) {
+            history.chapterName
+        } else {
+            shelf?.lastReadChapterName
+        }
+        return id?.let { Resume(it, name.orEmpty()) }
+    }
+
+    private data class Resume(val chapterId: String, val chapterName: String)
 
     fun selectGroup(groupPathWord: String) {
         val detail = _uiState.value.detail ?: return
@@ -239,15 +314,25 @@ class DetailViewModel @Inject constructor(
             _uiState.update { it.copy(isLoadingChapters = true) }
             runCatching { source.getChapters(type, pathWord, group) }
                 .onSuccess { list ->
-                    _uiState.update { it.copy(chapters = list, isLoadingChapters = false) }
+                    // 目录里每一话都带时间，作品级时间缺失时正好用它兜底
+                    val patched = patchUpdatedAt(list)
+                    _uiState.update {
+                        it.copy(
+                            detail = patched ?: it.detail,
+                            chapters = list,
+                            isLoadingChapters = false,
+                        )
+                    }
                     // 目录回填缓存：下次进同一部作品切卷也不用等网络
-                    val detail = _uiState.value.detail ?: return@onSuccess
                     val key = detailCache.keyOf(type, pathWord)
                     val cached = detailCache.peek(key)
                     if (cached != null) {
                         detailCache.updateChapters(key, group, list)
+                        if (patched != null) detailCache.updateDetail(key, patched)
                     } else {
-                        detailCache.put(type, detail, mapOf(group to list))
+                        // 正常路径下 refreshDetail 已经建好条目，这里只是兜底
+                        val detail = patched ?: _uiState.value.detail
+                        if (detail != null) detailCache.put(type, detail, mapOf(group to list))
                     }
                 }
                 .onFailure { err ->
@@ -259,6 +344,16 @@ class DetailViewModel @Inject constructor(
                     }
                 }
         }
+    }
+
+    /**
+     * 把「最近更新」日期并进 detail：能取到就返回改过的副本，取不到返回 null。
+     * 回填后写缓存，「作品级时间缺失」这件事才不会每次进详情都重来一遍。
+     */
+    private fun patchUpdatedAt(chapters: List<ChapterItem>): WorkDetail? {
+        val detail = _uiState.value.detail ?: return null
+        val picked = LatestUpdate.pick(detail.updatedAt, chapters.map { it.updatedAt })
+        return if (picked.isNotBlank() && picked != detail.updatedAt) detail.copy(updatedAt = picked) else null
     }
 
     fun toggleOrder() {
@@ -356,6 +451,22 @@ fun DetailScreen(
 
     LaunchedEffect(contentType, pathWord) {
         viewModel.load(contentType, pathWord)
+    }
+
+    // 「盲点」防误触：按钮 / 章节从「真正画到屏幕上」的那一刻起计时，见文件顶部的常量说明。
+    //
+    // 旧实现把防误触挂在导航时刻（PureCopyRoot 的 400ms），起点是「点作品那一下」。
+    // 但详情要等网络与首帧：实测冷缓存时按钮 1.9s~4.8s 后才出现，等用户看见页面时
+    // 那道 400ms 早已过期——「以为没反应又点一下」正好落在刚出现的「续读」上，
+    // 于是详情像是被跳过，直接进了阅读页。改成从这里计时，才和用户看到的东西对齐。
+    val composedAt = remember(contentType, pathWord) { SystemClock.elapsedRealtime() }
+    var contentPlacedAt by remember(contentType, pathWord) { mutableLongStateOf(0L) }
+
+    fun enterReaderArmed(): Boolean {
+        val placed = contentPlacedAt
+        if (placed == 0L) return false
+        val window = if (placed - composedAt >= LATE_CONTENT_MS) LATE_ARM_MS else INSTANT_ARM_MS
+        return SystemClock.elapsedRealtime() - placed >= window
     }
 
     LaunchedEffect(state.message) {
@@ -535,7 +646,12 @@ fun DetailScreen(
                         },
                 ) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        Column {
+                        Column(
+                            modifier = Modifier.onGloballyPositioned {
+                                // 首次布局完成 = 内容真正出现在屏幕上，防误触从这一刻开始计时
+                                if (contentPlacedAt == 0L) contentPlacedAt = SystemClock.elapsedRealtime()
+                            },
+                        ) {
                             Row(modifier = Modifier.fillMaxWidth()) {
                                 AsyncImage(
                                     model = detail.cover,
@@ -594,9 +710,7 @@ fun DetailScreen(
                                     }
                                     // 接口偶尔不给作品级 updatedAt，退回章节里最新的一条，
                                     // 否则这一行会时有时无（用户反馈的「最近更新日期偶尔失效」）
-                                    val updatedLabel = detail.updatedAt
-                                        .ifBlank { state.chapters.maxOfOrNull { it.updatedAt }.orEmpty() }
-                                        .let { FriendlyTime.updatedLabel(it) }
+                                    val updatedLabel = LatestUpdate.label(detail.updatedAt, state.chapters)
                                     if (updatedLabel.isNotBlank()) {
                                         Spacer(Modifier.height(4.dp))
                                         Text(
@@ -627,10 +741,15 @@ fun DetailScreen(
                                     Text(if (state.isCollected) "已在书架" else "加入书架")
                                 }
 
-                                val resumeId = state.lastReadChapterId ?: state.chapters.firstOrNull()?.id
+                                val resumeId = ResumeTarget.resolve(
+                                    ready = state.resumeReady,
+                                    resumeChapterId = state.lastReadChapterId,
+                                    chapters = state.chapters,
+                                )
                                 Button(
                                     onClick = {
-                                        if (resumeId != null) {
+                                        // contentArmed 之前是「盲点」窗口，宁可吞掉一次点击
+                                        if (enterReaderArmed() && resumeId != null) {
                                             onOpenReader(detail.contentType, detail.pathWord, resumeId, detail.title, detail.cover)
                                         }
                                     },
@@ -640,7 +759,12 @@ fun DetailScreen(
                                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text(
-                                        text = if (state.lastReadChapterName != null) "续读 ${state.lastReadChapterName}" else "开始阅读",
+                                        text = when {
+                                            // 进度还没从本地库读回来：按钮先禁用，避免误点成「从头开始」
+                                            !state.resumeReady -> "读取进度…"
+                                            state.lastReadChapterName != null -> "续读 ${state.lastReadChapterName}"
+                                            else -> "开始阅读"
+                                        },
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -778,7 +902,8 @@ fun DetailScreen(
                                 onClick = {
                                     if (state.downloadMode) {
                                         viewModel.toggleChapterSelection(chapter.id)
-                                    } else {
+                                    } else if (enterReaderArmed()) {
+                                        // 同上：盲点落在章节上也等于「跳过详情直接进阅读」，一并挡住
                                         onOpenReader(detail.contentType, detail.pathWord, chapter.id, detail.title, detail.cover)
                                     }
                                 },

@@ -519,15 +519,24 @@ class CopyMangaSource @Inject constructor(
         val detail = when (type) {
             ContentType.MANGA -> {
                 // Fast HOT channel first (~450ms direct JSON with ALL groups), fallback to COPY API -> Web HTML
-                runCatching {
+                val fast = runCatching {
                     val r = hotGet("/api/v3/comic2/$encoded", mapOf("platform" to "3"))
                     CopyMangaParser.parseMangaDetail(r, t2s)
-                }.recoverCatching {
-                    val r = apiGet("/api/v3/comic2/$encoded")
-                    CopyMangaParser.parseMangaDetail(r, t2s)
-                }.getOrElse {
-                    fetchMangaDetailFromWeb(pathWord, t2s)
+                }.getOrNull()
+                // 镜像偶发只回精简详情（状态 / 更新时间是空串）：补一次官方接口，
+                // 否则详情页会缺「连载状态」和「最近更新」，只能靠目录时间硬撑
+                val official = if (fast == null || fast.looksThin()) {
+                    runCatching {
+                        val r = apiGet("/api/v3/comic2/$encoded")
+                        CopyMangaParser.parseMangaDetail(r, t2s)
+                    }.getOrNull()
+                } else {
+                    null
                 }
+                listOfNotNull(fast, official).firstOrNull { !it.looksThin() }
+                    ?: fast
+                    ?: official
+                    ?: fetchMangaDetailFromWeb(pathWord, t2s)
             }
             ContentType.NOVEL -> {
                 val results = apiGet("/api/v3/book/$encoded")
@@ -536,11 +545,15 @@ class CopyMangaSource @Inject constructor(
         }
         // 只有「看起来完整」的详情才进内存缓存：
         // 镜像降级或网页兜底时字段可能缺斤少两，缓存住会让问题持续 5 分钟
-        if (detail.statusDisplay.isNotBlank() || detail.updatedAt.isNotBlank()) {
+        if (!detail.looksThin()) {
             detailCache.put(cacheKey, detail)
         }
         return detail
     }
+
+    /** 状态与更新时间都空，说明这份详情大概率来自降级/兜底解析。 */
+    private fun WorkDetail.looksThin(): Boolean =
+        statusDisplay.isBlank() && updatedAt.isBlank()
 
     /**
      * 网页端改版后旧的 class 选择器已经失效，这里按优先级尝试多种写法，

@@ -136,8 +136,9 @@ fun PureCopyRoot() {
     }
 
     fun openReader(type: ContentType, pathWord: String, chapterId: String, title: String, cover: String) {
-        // 用户点作品时手快连点，第二次会落在刚弹出的详情页按钮上；
-        // 400ms 内忽略，避免「点作品直接进了阅读页」的错觉
+        // 第一道闸：点作品那一下之后的 400ms 内不响应（挡住手快连点的第二下）。
+        // 第二道闸在 DetailScreen：内容真正落屏后再等 INSTANT/LATE_ARM_MS 才接受点击，
+        // 因为详情等网络时按钮可能要 1.9–4.8s 才出现，这道 400ms 早就过期了。
         if (SystemClock.elapsedRealtime() - lastDetailNavAt < 400L) return
         when (type) {
             ContentType.MANGA -> navigate(MangaReaderRoute(pathWord, chapterId, title, cover))

@@ -208,6 +208,41 @@ class DetailCache internal constructor(
     }
 
     /**
+     * 静默核对成功后的写回：条目已存在就只换详情（保留目录与阅读权重），
+     * 不存在时用 [fallbackChapters] 建档。
+     *
+     * 早先只在「远端无变化」分支写缓存，一旦吃到精简响应（状态 / 更新时间是空串），
+     * 这些空洞就永远留在缓存里，之后每次进详情都要等一次网络才补得上。
+     */
+    @Synchronized
+    fun refreshDetail(
+        type: ContentType,
+        detail: WorkDetail,
+        fallbackChapters: Map<String, List<ChapterItem>> = emptyMap(),
+    ) {
+        val key = keyOf(type, detail.pathWord)
+        val now = System.currentTimeMillis()
+        val cur = entries[key]
+        val entry = if (cur == null) {
+            Entry(
+                detail = detail,
+                chaptersByGroup = fallbackChapters,
+                fetchedAt = now,
+                lastAccessAt = now,
+                readMillis = 0L,
+                approxBytes = 0L,
+                lastReadChapterId = null,
+            )
+        } else {
+            cur.copy(detail = detail.keepKnownFields(cur.detail), fetchedAt = now)
+        }
+        entries[key] = entry
+        trimLocked()
+        persist(entry, key)
+        publishLocked()
+    }
+
+    /**
      * 累计一次阅读停留。不足 30 秒的「淘书」不计入权重，只刷新最近访问时间，
      * 避免随手翻两页的作品把真正在追的书挤出去。
      */
