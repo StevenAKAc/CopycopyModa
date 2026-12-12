@@ -27,6 +27,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -332,6 +334,10 @@ fun CategoryScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val gridState = rememberLazyGridState()
+    val einkMode = com.purecopy.reader.core.ui.LocalEinkMode.current
+    var einkPage by remember(state.contentType, state.selectedThemes, state.selectedTop) {
+        mutableIntStateOf(0)
+    }
 
     val shouldLoadMore by remember {
         derivedStateOf {
@@ -438,6 +444,24 @@ fun CategoryScreen(
                         )
                     } else {
                         EmptyStateView("该分类下暂无作品")
+                    }
+                }
+                einkMode -> {
+                    // 墨水屏：按钮整页翻；翻到最后一页时补拉下一批（交集扫描同理）
+                    com.purecopy.reader.core.ui.EinkPagedGrid(
+                        itemCount = state.items.size,
+                        page = einkPage,
+                        onPageChange = { page -> einkPage = page },
+                        onLastPage = {
+                            if (state.hasMore && !state.isLoadingMore) viewModel.loadMore()
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    ) { index ->
+                        val work = state.items.getOrNull(index) ?: return@EinkPagedGrid
+                        WorkGridCard(
+                            work = work,
+                            onClick = { onOpenDetail(work.contentType, work.pathWord) },
+                        )
                     }
                 }
                 else -> {

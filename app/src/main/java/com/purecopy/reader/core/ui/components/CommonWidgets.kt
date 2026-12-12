@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -86,6 +87,7 @@ fun WorkGridCard(
     showUpdateDot: Boolean = false,
     onLongClick: (() -> Unit)? = null,
 ) {
+    val eink = com.purecopy.reader.core.ui.LocalEinkMode.current
     val placeholderColor = MaterialTheme.colorScheme.surfaceContainerHigh
     val placeholderPainter = remember(placeholderColor) { ColorPainter(placeholderColor) }
     var loadFailed by remember(work.cover) { mutableStateOf(false) }
@@ -93,17 +95,21 @@ fun WorkGridCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
+            // 墨水屏：卡片填满整行高度，避免行内留下一条空白
+            .then(if (eink) Modifier.fillMaxHeight() else Modifier)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = RoundedCornerShape(10.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ),
     ) {
-        Column {
+        Column(modifier = if (eink) Modifier.fillMaxSize() else Modifier) {
             Box(
+                // 墨水屏：图片吃掉「行高 − 文字块」的剩余高度（整页 4×3 才放得下），
+                // 普通包仍按封面比例排，卡片高度由内容决定
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(0.73f)
+                    .then(if (eink) Modifier.weight(1f) else Modifier.aspectRatio(0.73f))
                     .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)),
             ) {
                 // AsyncImage instead of SubcomposeAsyncImage: the subcompose-based variant
@@ -114,6 +120,8 @@ fun WorkGridCard(
                     contentDescription = work.title,
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter,
+                    // 墨水屏：封面直接压成灰度，彩色会糊成脏灰
+                    colorFilter = if (eink) com.purecopy.reader.core.ui.EinkGrayscale else null,
                     placeholder = placeholderPainter,
                     error = placeholderPainter,
                     onSuccess = { loadFailed = false },
@@ -189,7 +197,9 @@ fun WorkGridCard(
             Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)) {
                 Text(
                     text = work.title,
-                    style = MaterialTheme.typography.labelMedium,
+                    // 墨水屏：书名放大到正文号，远看也能分辨
+                    style = if (eink) MaterialTheme.typography.bodyMedium
+                    else MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Medium,
                     maxLines = 2,
                     minLines = 2,
@@ -199,7 +209,8 @@ fun WorkGridCard(
                     Spacer(Modifier.height(1.dp))
                     Text(
                         text = work.authors.joinToString(" / "),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = if (eink) MaterialTheme.typography.labelMedium
+                        else MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

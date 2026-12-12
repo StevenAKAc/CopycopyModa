@@ -7,6 +7,7 @@ import com.purecopy.reader.core.network.HostHealthManager
 import com.purecopy.reader.core.network.NetworkClientManager
 import com.purecopy.reader.core.network.WebViewFallbackExtractor
 import com.purecopy.reader.core.text.ChineseConverter
+import com.purecopy.reader.core.time.FriendlyTime
 import com.purecopy.reader.domain.model.AudienceType
 import com.purecopy.reader.domain.model.ChapterGroupMeta
 import com.purecopy.reader.domain.model.ChapterItem
@@ -510,10 +511,14 @@ class CopyMangaSource @Inject constructor(
         }
     }
 
-    override suspend fun getWorkDetail(type: ContentType, pathWord: String): WorkDetail {
+    override suspend fun getWorkDetail(
+        type: ContentType,
+        pathWord: String,
+        forceRefresh: Boolean,
+    ): WorkDetail {
         val t2s = isT2S()
         val cacheKey = "${type.name}:$pathWord:$t2s"
-        detailCache.get(cacheKey)?.let { return it }
+        if (!forceRefresh) detailCache.get(cacheKey)?.let { return it }
 
         val encoded = encodePath(pathWord)
         val detail = when (type) {
@@ -523,9 +528,9 @@ class CopyMangaSource @Inject constructor(
                     val r = hotGet("/api/v3/comic2/$encoded", mapOf("platform" to "3"))
                     CopyMangaParser.parseMangaDetail(r, t2s)
                 }.getOrNull()
-                // 镜像偶发只回精简详情（状态 / 更新时间是空串）：补一次官方接口，
-                // 否则详情页会缺「连载状态」和「最近更新」，只能靠目录时间硬撑
-                val official = if (fast == null || fast.looksThin()) {
+                // 镜像偶发只回精简详情（状态 / 更新时间是空串）：补一次官方接口。
+                // 缺「最近更新」也补：否则详情页那一行时有时无，只能靠目录时间硬撑
+                val official = if (fast == null || fast.statusDisplay.isBlank() || !fast.hasUpdateTime()) {
                     runCatching {
                         val r = apiGet("/api/v3/comic2/$encoded")
                         CopyMangaParser.parseMangaDetail(r, t2s)
@@ -533,7 +538,10 @@ class CopyMangaSource @Inject constructor(
                 } else {
                     null
                 }
-                listOfNotNull(fast, official).firstOrNull { !it.looksThin() }
+                val candidates = listOfNotNull(fast, official)
+                // 优先「状态与时间都有」的那份，其次任意一份，最后才走网页兜底
+                candidates.firstOrNull { !it.looksThin() && it.hasUpdateTime() }
+                    ?: candidates.firstOrNull { !it.looksThin() }
                     ?: fast
                     ?: official
                     ?: fetchMangaDetailFromWeb(pathWord, t2s)
@@ -543,9 +551,9 @@ class CopyMangaSource @Inject constructor(
                 CopyMangaParser.parseNovelDetail(results, t2s)
             }
         }
-        // 只有「看起来完整」的详情才进内存缓存：
-        // 镜像降级或网页兜底时字段可能缺斤少两，缓存住会让问题持续 5 分钟
-        if (!detail.looksThin()) {
+        // 缺时间的详情不进 5 分钟内存缓存：否则退出再进来还是同一份，
+        // 用户看到的就是「最近更新一直不出来，重进也没用」。
+        if (!detail.looksThin() && detail.hasUpdateTime()) {
             detailCache.put(cacheKey, detail)
         }
         return detail
@@ -554,6 +562,9 @@ class CopyMangaSource @Inject constructor(
     /** 状态与更新时间都空，说明这份详情大概率来自降级/兜底解析。 */
     private fun WorkDetail.looksThin(): Boolean =
         statusDisplay.isBlank() && updatedAt.isBlank()
+
+    /** 时间字段是不是一个真能解析的日期（格式差异也算有）。 */
+    private fun WorkDetail.hasUpdateTime(): Boolean = FriendlyTime.isUsableDate(updatedAt)
 
     /**
      * 网页端改版后旧的 class 选择器已经失效，这里按优先级尝试多种写法，
@@ -725,6 +736,10 @@ class CopyMangaSource @Inject constructor(
                 groupPathWord = groupPathWord,
                 prevId = ids.getOrNull(idx - 1),
                 nextId = ids.getOrNull(idx + 1),
+                // 网页目录里有时带时间字段：有就带上，作品级时间缺失时能顶一下
+                updatedAt = obj["datetime_created"]?.jsonPrimitive?.content
+                    ?: obj["datetime_updated"]?.jsonPrimitive?.content
+                    ?: "",
             )
         }
     }

@@ -174,6 +174,10 @@ class ProfileViewModel @Inject constructor(
         viewModelScope.launch { prefs.updateLargeScreenMode(enabled) }
     }
 
+    fun setEinkMode(enabled: Boolean) {
+        viewModelScope.launch { prefs.updateEinkMode(enabled) }
+    }
+
     fun setT2S(global: Boolean, novel: Boolean) {
         viewModelScope.launch {
             prefs.updateT2S(global, novel)
@@ -368,6 +372,24 @@ fun ProfileScreen(
                         Switch(
                             checked = settings.largeScreenMode,
                             onCheckedChange = viewModel::setLargeScreenMode,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("墨水屏模式")
+                            Text(
+                                "去动画与横幅、黑白高对比、一级界面按钮整页翻页（墨水屏专用包默认开启）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = settings.einkMode,
+                            onCheckedChange = viewModel::setEinkMode,
                         )
                     }
                     Row(

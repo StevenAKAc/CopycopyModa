@@ -120,6 +120,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -205,6 +206,14 @@ class MangaReaderViewModel @Inject constructor(
     val uiState: StateFlow<MangaReaderUiState> = _uiState.asStateFlow()
 
     val settings: StateFlow<AppSettings> = prefs.settings
+        .map { s ->
+            // 墨水屏：竖滑条漫是滚动 + 长图，没法按页刷新，默认改成左右整页翻
+            if (s.einkMode && s.mangaReadMode == MangaReadMode.WEBTOON) {
+                s.copy(mangaReadMode = MangaReadMode.LEFT_TO_RIGHT)
+            } else {
+                s
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
 
     private var pathWord: String = ""

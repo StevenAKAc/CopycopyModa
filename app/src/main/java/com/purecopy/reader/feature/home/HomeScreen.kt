@@ -243,6 +243,7 @@ fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val einkMode = com.purecopy.reader.core.ui.LocalEinkMode.current
 
     // 大屏/横屏统一栅格：先定「满宽能放几列」，再反推横向间距，
     // 这样顶部推荐区与下方板块的列边界完全对齐，且右侧不会留缝
@@ -314,6 +315,13 @@ fun HomeScreen(
                 }
                 state.feed.sections.isEmpty() && state.feed.banners.isEmpty() -> {
                     EmptyStateView("暂无首页内容", "下拉刷新或在网络工具箱切换域名")
+                }
+                einkMode -> {
+                    // 墨水屏：无横幅、无横向滑动、按钮整页翻
+                    EinkHomeFeed(
+                        sections = state.feed.sections,
+                        onOpenDetail = onOpenDetail,
+                    )
                 }
                 else -> {
                     LazyColumn(

@@ -52,7 +52,15 @@ interface ContentSource {
         limit: Int = 20,
     ): PagedResult<WorkSummary>
 
-    suspend fun getWorkDetail(type: ContentType, pathWord: String): WorkDetail
+    /**
+     * @param forceRefresh 跳过书源内部 5 分钟的详情缓存，强制再打一次网络。
+     *        详情缓存里缺「最近更新」时用它：否则退出再进来还是同一份精简响应。
+     */
+    suspend fun getWorkDetail(
+        type: ContentType,
+        pathWord: String,
+        forceRefresh: Boolean = false,
+    ): WorkDetail
 
     suspend fun getChapters(
         type: ContentType,

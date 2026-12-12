@@ -76,6 +76,12 @@ class DetailResumeTest {
     }
 
     @Test
+    fun `不补零的日期也能与补零日期比大小`() {
+        assertEquals("2026-12-09", LatestUpdate.pick("2026-12-9", listOf("2026-12-04")))
+        assertEquals("2026-12-09", LatestUpdate.pick("2026-12-04", listOf("2026-12-9")))
+    }
+
+    @Test
     fun `目录时间的显示走同一套相对时间`() {
         val list = listOf(ChapterItem(id = "c1", name = "第1话", updatedAt = "2026-12-08 10:00:00"))
         // 相对时间依赖当天日期，这里只校验日期部分能正常拼出来

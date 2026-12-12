@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -56,6 +57,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,6 +81,7 @@ import com.purecopy.reader.core.database.DownloadTaskEntity
 import com.purecopy.reader.core.cache.DetailCache
 import com.purecopy.reader.core.ui.components.ErrorRetryView
 import com.purecopy.reader.core.ui.LocalAppSnackbar
+import com.purecopy.reader.core.ui.LocalEinkMode
 import com.purecopy.reader.core.ui.components.LoadingBox
 import com.purecopy.reader.data.repository.LibraryRepository
 import com.purecopy.reader.domain.model.ChapterItem
@@ -207,9 +211,12 @@ class DetailViewModel @Inject constructor(
             }
         }
 
-        // ② 网络详情：静默核对，不阻塞首屏，也不再改写上面的续读字段
+        // ② 网络详情：静默核对，不阻塞首屏，也不再改写上面的续读字段。
+        //    缓存里的「最近更新」是空的就绕过书源 5 分钟缓存重打一次，
+        //    否则退出再进来拿到的还是同一份精简响应（用户反馈的「重进也不刷新」）。
+        val forceRefresh = cached != null && !LatestUpdate.isUsable(cached.detail.updatedAt)
         viewModelScope.launch {
-            runCatching { source.getWorkDetail(type, pathWord) }
+            runCatching { source.getWorkDetail(type, pathWord, forceRefresh) }
                 .onSuccess { detail ->
                     val firstGroup = detail.groups.firstOrNull()?.pathWord ?: "default"
                     // 静默核对：远端没有变化就沿用缓存目录，避免每次进详情都多打一次目录请求
@@ -240,6 +247,8 @@ class DetailViewModel @Inject constructor(
                     if (changed || _uiState.value.chapters.isEmpty()) {
                         loadChapters(detail.contentType, detail.pathWord, keepGroup)
                     }
+                    // 目录已经在缓存里（不触发 loadChapters）时，也要把目录时间并进详情
+                    mergeChapterDates()
                 }
                 .onFailure { err ->
                     // 有缓存时失败不打断阅读：保留缓存画面，只在顶部提示
@@ -344,6 +353,18 @@ class DetailViewModel @Inject constructor(
                     }
                 }
         }
+    }
+
+    /**
+     * 用当前目录里的话数时间把「最近更新」补上，并写回缓存。
+     * 目录在缓存里命中时不会走 loadChapters，这一步负责让日期照样能落地。
+     */
+    private fun mergeChapterDates() {
+        val chapters = _uiState.value.chapters
+        if (chapters.isEmpty()) return
+        val patched = patchUpdatedAt(chapters) ?: return
+        _uiState.update { it.copy(detail = patched) }
+        detailCache.updateDetail(detailCache.keyOf(patched.contentType, patched.pathWord), patched)
     }
 
     /**
@@ -480,6 +501,15 @@ fun DetailScreen(
         if (state.reverseOrder) state.chapters.reversed() else state.chapters
     }
 
+    // 墨水屏：章节不滚动，按「可用区域能放下多少就放多少」整页翻。
+    // 页大小由下面的 BoxWithConstraints 实测剩余高度后回填，这里先给个占位值。
+    val eink = LocalEinkMode.current
+    var chapterPage by remember(displayedChapters) { mutableIntStateOf(0) }
+    var einkPageSize by remember { mutableIntStateOf(12) }
+    var headerHeightPx by remember { mutableFloatStateOf(0f) }
+    val einkPageCount = ((displayedChapters.size + einkPageSize - 1) / einkPageSize).coerceAtLeast(1)
+    val safeChapterPage = chapterPage.coerceIn(0, einkPageCount - 1)
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -516,6 +546,13 @@ fun DetailScreen(
             )
         },
         bottomBar = {
+            if (eink && state.detail != null && !state.downloadMode) {
+                com.purecopy.reader.core.ui.EinkPagerBar(
+                    page = safeChapterPage,
+                    pageCount = einkPageCount,
+                    onPageChange = { chapterPage = it },
+                )
+            }
             if (state.downloadMode && state.selectedForDownload.isNotEmpty()) {
                 Box(
                     modifier = Modifier
@@ -546,6 +583,7 @@ fun DetailScreen(
             state.detail != null -> {
                 val detail = state.detail!!
                 val gridState = rememberLazyGridState()
+                val density = LocalDensity.current
                 var dragPointer by remember { mutableStateOf<Offset?>(null) }
                 var dragAnchorId by remember { mutableStateOf<String?>(null) }
                 var dragBase by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -599,15 +637,35 @@ fun DetailScreen(
                         }
                     }
                 }
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                ) {
+                // 一页放多少话：列数按卡片最小宽度算，行数按「屏幕高度 − 头部高度」算，
+                // 这样章节按钮正好铺满整块区域，不留下半屏空白
+                val headerDp = headerHeightPx / density.density
+                val columns = ((maxWidth.value + 8f) / (104f + 8f)).toInt().coerceAtLeast(2)
+                val rows = ((maxHeight.value - headerDp - 8f) / (50f + 8f))
+                    .toInt().coerceIn(1, 10)
+                val pageSize = (columns * rows).coerceAtLeast(1)
+                if (pageSize != einkPageSize) einkPageSize = pageSize
+                val pageCount = ((displayedChapters.size + pageSize - 1) / pageSize).coerceAtLeast(1)
+                val curPage = chapterPage.coerceIn(0, pageCount - 1)
+                val visibleChapters = if (eink) {
+                    displayedChapters.drop(curPage * pageSize).take(pageSize)
+                } else {
+                    displayedChapters
+                }
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Adaptive(minSize = 104.dp),
+                    userScrollEnabled = !eink,
                     contentPadding = PaddingValues(16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding)
                         .pointerInput(displayedChapters) {
                             detectDragGesturesAfterLongPress(
                                 onDragStart = { position ->
@@ -650,6 +708,8 @@ fun DetailScreen(
                             modifier = Modifier.onGloballyPositioned {
                                 // 首次布局完成 = 内容真正出现在屏幕上，防误触从这一刻开始计时
                                 if (contentPlacedAt == 0L) contentPlacedAt = SystemClock.elapsedRealtime()
+                                // 头部实际高度：章节区要靠它算一页能放几行
+                                headerHeightPx = it.size.height.toFloat()
                             },
                         ) {
                             Row(modifier = Modifier.fillMaxWidth()) {
@@ -657,6 +717,8 @@ fun DetailScreen(
                                     model = detail.cover,
                                     contentDescription = detail.title,
                                     contentScale = ContentScale.Crop,
+                                    // 墨水屏：封面转灰度
+                                    colorFilter = if (eink) com.purecopy.reader.core.ui.EinkGrayscale else null,
                                     modifier = Modifier
                                         .width(116.dp)
                                         .aspectRatio(0.72f)
@@ -666,7 +728,9 @@ fun DetailScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = detail.title,
-                                        style = MaterialTheme.typography.titleMedium,
+                                        // 墨水屏：字号整体放大一档，远看也清楚
+                                        style = if (eink) MaterialTheme.typography.headlineSmall
+                                        else MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 3,
                                         overflow = TextOverflow.Ellipsis,
@@ -684,7 +748,8 @@ fun DetailScreen(
                                         // 整块作者区可点：单作者直接搜，多作者弹选择框
                                         Text(
                                             text = "作者：${detail.authors.joinToString(" / ") { it.name }}",
-                                            style = MaterialTheme.typography.bodySmall,
+                                            style = if (eink) MaterialTheme.typography.bodyLarge
+                                            else MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.clickable {
                                                 if (detail.authors.size == 1) {
@@ -704,7 +769,8 @@ fun DetailScreen(
                                         Spacer(Modifier.height(4.dp))
                                         Text(
                                             text = meta,
-                                            style = MaterialTheme.typography.bodySmall,
+                                            style = if (eink) MaterialTheme.typography.bodyLarge
+                                            else MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.primary,
                                         )
                                     }
@@ -715,7 +781,8 @@ fun DetailScreen(
                                         Spacer(Modifier.height(4.dp))
                                         Text(
                                             text = "最近更新：$updatedLabel",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = if (eink) MaterialTheme.typography.bodyMedium
+                                            else MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
@@ -778,9 +845,10 @@ fun DetailScreen(
                                     SelectionContainer(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = detail.brief,
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            style = if (eink) MaterialTheme.typography.bodyLarge
+                                            else MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = if (briefExpanded) Int.MAX_VALUE else 3,
+                                            maxLines = if (briefExpanded) Int.MAX_VALUE else if (eink) 2 else 3,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
@@ -808,7 +876,7 @@ fun DetailScreen(
                                 )
                             }
 
-                            if (detail.themes.isNotEmpty()) {
+                            if (detail.themes.isNotEmpty() && !eink) {
                                 Spacer(Modifier.height(10.dp))
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -854,7 +922,8 @@ fun DetailScreen(
                                     } else {
                                         "分卷目录（${state.chapters.size}）"
                                     },
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = if (eink) MaterialTheme.typography.titleMedium
+                                    else MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                 )
                                 TextButton(onClick = viewModel::toggleOrder) {
@@ -886,7 +955,7 @@ fun DetailScreen(
                             }
                         }
                     } else {
-                        items(displayedChapters, key = { it.id }) { chapter ->
+                        items(visibleChapters, key = { it.id }) { chapter ->
                             // 每个卡片只订阅自己的那几个布尔值，拖动批量选择时
                             // 不会因为整份 uiState 变化而让所有可见项一起重组
                             val isSelected by remember(chapter.id) {
@@ -923,7 +992,8 @@ fun DetailScreen(
                                 ) {
                                     Text(
                                         text = chapter.name,
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = if (eink) MaterialTheme.typography.bodyMedium
+                                        else MaterialTheme.typography.bodySmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
@@ -943,6 +1013,7 @@ fun DetailScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }

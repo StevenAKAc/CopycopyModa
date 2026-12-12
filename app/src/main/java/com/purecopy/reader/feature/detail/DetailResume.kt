@@ -34,11 +34,14 @@ internal object LatestUpdate {
 
     fun pick(detailUpdatedAt: String, chapterDates: List<String>): String {
         val candidates = (listOf(detailUpdatedAt) + chapterDates)
-            .map { FriendlyTime.date(it) }
-            .filter { FriendlyTime.isUsableDate(it) }
+            .map { FriendlyTime.normalize(it) }
+            .filter { it.isNotEmpty() }
         return candidates.maxOrNull().orEmpty()
     }
 
     fun label(detailUpdatedAt: String, chapters: List<ChapterItem>): String =
         FriendlyTime.updatedLabel(pick(detailUpdatedAt, chapters.map { it.updatedAt }))
+
+    /** 这个时间字段是不是能用（含各种格式变体）。 */
+    fun isUsable(raw: String): Boolean = FriendlyTime.isUsableDate(raw)
 }

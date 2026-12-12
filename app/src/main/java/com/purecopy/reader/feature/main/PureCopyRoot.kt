@@ -2,7 +2,10 @@ package com.purecopy.reader.feature.main
 
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
@@ -11,7 +14,12 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Leaderboard
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.Icon
+import androidx.compose.foundation.background
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -25,9 +33,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -104,7 +121,7 @@ private val TopLevelTabs = listOf(
 )
 
 @Composable
-fun PureCopyRoot() {
+fun PureCopyRoot(einkMode: Boolean = false) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
@@ -154,23 +171,61 @@ fun PureCopyRoot() {
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             if (showBottomBar) {
-                NavigationBar {
-                    TopLevelTabs.forEach { tab ->
-                        val selected = currentDestination?.hasRoute(tab.route::class) == true
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                navController.navigate(tab.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
+                Column {
+                    // 墨水屏：顶部一条实线分隔，去掉 Material 的浮起与阴影
+                    if (einkMode) {
+                        HorizontalDivider(thickness = 1.dp, color = Color(0xFF000000))
+                    }
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = if (einkMode) 0.dp else NavigationBarDefaults.Elevation,
+                        // 墨水屏：导航条压矮一点，把高度让给内容区
+                        modifier = if (einkMode) Modifier.height(64.dp) else Modifier,
+                    ) {
+                        TopLevelTabs.forEach { tab ->
+                            val selected = currentDestination?.hasRoute(tab.route::class) == true
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = {
+                                    navController.navigate(tab.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
                                     }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label) },
-                        )
+                                },
+                                // 墨水屏：当前页用「黑底图标 + 黑色粗标签」标出来，一眼能看出在哪一屏；
+                                // 其余用灰阶，不做颜色区分
+                                colors = if (einkMode) {
+                                    NavigationBarItemDefaults.colors(
+                                        selectedIconColor = Color(0xFFFFFFFF),
+                                        selectedTextColor = Color(0xFF000000),
+                                        indicatorColor = Color(0xFF000000),
+                                        unselectedIconColor = Color(0xFF6B6B6B),
+                                        unselectedTextColor = Color(0xFF3C3C3C),
+                                    )
+                                } else {
+                                    NavigationBarItemDefaults.colors()
+                                },
+                                icon = {
+                                    Icon(
+                                        tab.icon,
+                                        contentDescription = tab.label,
+                                        modifier = Modifier.size(if (einkMode) 26.dp else 24.dp),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        tab.label,
+                                        fontSize = if (einkMode) 14.sp else 12.sp,
+                                        fontWeight = if (einkMode && selected) FontWeight.Bold
+                                        else if (einkMode) FontWeight.Normal
+                                        else FontWeight.Normal,
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -185,6 +240,12 @@ fun PureCopyRoot() {
                 NavHost(
                     navController = navController,
                     startDestination = HomeRoute,
+                    // 墨水屏不做转场动画：一屏刷新本来就慢，动画只是拖时间
+                    // 普通包沿用导航库默认的 700ms 淡入淡出；墨水屏直接不转场
+                    enterTransition = { if (einkMode) EnterTransition.None else fadeIn(tween(700)) },
+                    exitTransition = { if (einkMode) ExitTransition.None else fadeOut(tween(700)) },
+                    popEnterTransition = { if (einkMode) EnterTransition.None else fadeIn(tween(700)) },
+                    popExitTransition = { if (einkMode) ExitTransition.None else fadeOut(tween(700)) },
                 ) {
                 composable<HomeRoute> {
                     HomeScreen(

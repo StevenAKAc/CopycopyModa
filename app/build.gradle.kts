@@ -19,24 +19,29 @@ val keystoreProperties = Properties().apply {
 }
 val hasReleaseKeystore = keystorePropertiesFile.exists()
 
+// 墨水屏包：`./gradlew assembleRelease -Peink=true`。
+// 用独立 applicationId（.eink）与普通包共存，界面默认进入墨水屏模式。
+val einkBuild = (project.findProperty("eink") as String?)?.toBoolean() == true
+
 android {
     namespace = "com.purecopy.reader"
     compileSdk = 35
 
     defaultConfig {
         // Fork 自己的包名（原版为 com.purecopy.reader），避免与官方版签名/数据冲突
-        applicationId = "com.stevenakac.copycopymoda"
+        applicationId = if (einkBuild) "com.stevenakac.copycopymoda.eink" else "com.stevenakac.copycopymoda"
         minSdk = 26
         targetSdk = 35
         // versionCode 采用「主*10000 + 次*100 + 修订」编码，便于后续升级
-        versionCode = 10301
-        versionName = "1.3.1"
+        versionCode = 10400
+        versionName = "1.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
         }
-        manifestPlaceholders["appLabel"] = "CopycopyModa"
+        manifestPlaceholders["appLabel"] = if (einkBuild) "CopycopyModa 墨水屏" else "CopycopyModa"
+        buildConfigField("boolean", "EINK_VARIANT", einkBuild.toString())
         // Identifies the variant's own data namespace. Used to keep cloud backups of the
         // different builds apart; local data is already isolated by the package name.
         buildConfigField("String", "BUILD_TAG", "\"_moda\"")
@@ -100,7 +105,12 @@ android {
         val variantName = name
         outputs.all {
             val output = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
-            output.outputFileName = "CopycopyModa-v${versionName}-$variantName.apk"
+            output.outputFileName = if (einkBuild) {
+                "CopycopyModa-v${versionName}-eink" +
+                    if (variantName.contains("debug", true)) "-debug.apk" else ".apk"
+            } else {
+                "CopycopyModa-v${versionName}-$variantName.apk"
+            }
         }
     }
 

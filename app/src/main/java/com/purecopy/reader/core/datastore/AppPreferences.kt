@@ -103,6 +103,11 @@ data class AppSettings(
     val bookshelfSortAsc: Boolean = false,
     /** 大屏模式：平板布局 + 锁定当前方向（禁用自动旋转） */
     val largeScreenMode: Boolean = false,
+    /**
+     * 墨水屏模式：去动画 / 去涟漪 / 去横幅 / 一级界面按钮整页翻页 / 黑白灰高对比。
+     * 墨水屏专用包里默认打开（BuildConfig.EINK_VARIANT），普通包可在设置里手动开关。
+     */
+    val einkMode: Boolean = com.purecopy.reader.BuildConfig.EINK_VARIANT,
     /** 详情页缓存池上限（部），漫画与轻小说共池 */
     val detailCacheLimit: Int = 12,
     // Account (optional)
@@ -164,6 +169,7 @@ class AppPreferencesRepository @Inject constructor(
         val BOOKSHELF_ONLY_UPDATE = booleanPreferencesKey("bookshelf_only_update")
         val BOOKSHELF_SORT_ASC = booleanPreferencesKey("bookshelf_sort_asc")
         val LARGE_SCREEN_MODE = booleanPreferencesKey("large_screen_mode")
+        val EINK_MODE = booleanPreferencesKey("eink_mode")
         val DETAIL_CACHE_LIMIT = intPreferencesKey("detail_cache_limit")
 
         val COPY_TOKEN = stringPreferencesKey("copy_token")
@@ -222,6 +228,7 @@ class AppPreferencesRepository @Inject constructor(
             bookshelfOnlyUpdate = p[Keys.BOOKSHELF_ONLY_UPDATE] ?: false,
             bookshelfSortAsc = p[Keys.BOOKSHELF_SORT_ASC] ?: false,
             largeScreenMode = p[Keys.LARGE_SCREEN_MODE] ?: false,
+            einkMode = p[Keys.EINK_MODE] ?: com.purecopy.reader.BuildConfig.EINK_VARIANT,
             detailCacheLimit = p[Keys.DETAIL_CACHE_LIMIT] ?: 12,
             copyToken = p[Keys.COPY_TOKEN] ?: "",
             copyUsername = p[Keys.COPY_USERNAME] ?: "",
@@ -344,6 +351,10 @@ class AppPreferencesRepository @Inject constructor(
 
     suspend fun updateLargeScreenMode(enabled: Boolean) {
         context.dataStore.edit { it[Keys.LARGE_SCREEN_MODE] = enabled }
+    }
+
+    suspend fun updateEinkMode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.EINK_MODE] = enabled }
     }
 
     suspend fun updateDetailCacheLimit(limit: Int) {

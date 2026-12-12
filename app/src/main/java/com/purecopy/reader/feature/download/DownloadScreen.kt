@@ -119,6 +119,8 @@ data class DownloadWorkGroup(
     val failedCount: Int,
     val sizeBytes: Long,
     val latestAt: Long,
+    /** 占用空间是否已经算出来；没算完时列表先显示标题，别为了等磁盘遍历把整页卡空 */
+    val sizeReady: Boolean = true,
 )
 
 enum class DownloadSort(val label: String, val naturalAscending: Boolean = false) {
@@ -169,8 +171,26 @@ class DownloadViewModel @Inject constructor(
 
     /** Grouped once per Room emission instead of on every recomposition. */
     val groups: StateFlow<List<DownloadWorkGroup>> = rawTasks
-        .map { tasks -> withContext(Dispatchers.IO) { groupTasks(tasks) } }
+        .map { tasks -> groupTasks(tasks) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /**
+     * 每个作品占用的磁盘空间。
+     *
+     * 目录遍历很贵（一部作品几百话、每话几十张图），**绝不能放进分组里**：
+     * 以前 `groupTasks` 直接调 `dirSize`，首帧要等整棵下载目录走完，
+     * 这段时间列表是「暂无离线下载任务」——用户看到的就是「下载完看不到内容，
+     * 等一会儿才冒出来」。现在分组只做内存计算立刻出，空间单独算、算完一个填一个。
+     */
+    private val groupSizes = MutableStateFlow<Map<String, Long>>(emptyMap())
+
+    private val groupsWithSizes: StateFlow<List<DownloadWorkGroup>> =
+        combine(groups, groupSizes) { list, sizes ->
+            list.map { group ->
+                val bytes = sizes[group.key]
+                if (bytes == null) group else group.copy(sizeBytes = bytes, sizeReady = true)
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     // 本地搜索 / 类型筛选 / 排序（只作用于已下载内容，与网络搜索完全分开）
     private val _query = MutableStateFlow("")
@@ -183,11 +203,9 @@ class DownloadViewModel @Inject constructor(
     val ascending: StateFlow<Boolean> = _ascending.asStateFlow()
 
     val visibleGroups: StateFlow<List<DownloadWorkGroup>> =
-        combine(groups, _query, _typeFilter, _sort, _ascending) { grouped, query, type, sort, asc ->
-            // 分组已按 Room 每次发射只做一次，这里只做筛选与排序
-            withContext(Dispatchers.IO) {
-                DownloadListQuery.filterAndSort(grouped, query, type, sort, asc)
-            }
+        combine(groupsWithSizes, _query, _typeFilter, _sort, _ascending) { grouped, query, type, sort, asc ->
+            // 分组与筛选都是纯内存操作，没必要再切 IO（切一次就多一帧空白）
+            DownloadListQuery.filterAndSort(grouped, query, type, sort, asc)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     fun updateQuery(value: String) {
@@ -287,15 +305,27 @@ class DownloadViewModel @Inject constructor(
     val exportState: StateFlow<ExportUiState> = _exportState.asStateFlow()
 
     init {
+        // 占用空间跟着分组走：分组先出（纯内存），空间逐个补，补一个刷一次
         viewModelScope.launch {
-            rawTasks.collect { tasks ->
-                // Storage accounting used to run synchronously inside composition and
-                // walked the whole download tree on the main thread (issue #4).
-                val bytes = runCatching {
-                    withContext(Dispatchers.IO) { downloadManager.computeAllocationBytes(tasks) }
-                }.getOrDefault(0L)
-                _storageBytes.value = bytes
+            groups.collect { list ->
+                val keys = list.map { it.key }.toSet()
+                var current = groupSizes.value.filterKeys { it in keys }
+                if (current.size != groupSizes.value.size) groupSizes.value = current
+                for (group in list) {
+                    if (current.containsKey(group.key)) continue
+                    val bytes = runCatching {
+                        withContext(Dispatchers.IO) {
+                            group.tasks.sumOf { downloadManager.dirSize(it.localDir, it.updatedAt) }
+                        }
+                    }.getOrDefault(0L)
+                    current = current + (group.key to bytes)
+                    groupSizes.value = current
+                }
             }
+        }
+        // 总占用直接由各作品求和，不再单独遍历一遍下载目录
+        viewModelScope.launch {
+            groupSizes.collect { sizes -> _storageBytes.value = sizes.values.sum() }
         }
     }
 
@@ -315,7 +345,9 @@ class DownloadViewModel @Inject constructor(
                     tasks = list.sortedBy { it.createdAt },
                     completedCount = list.count { it.status == "COMPLETED" },
                     failedCount = list.count { it.status == "FAILED" || it.status == "PAUSED" },
-                    sizeBytes = list.sumOf { downloadManager.dirSize(it.localDir, it.updatedAt) },
+                    // 这里不能碰磁盘：占空间由 ViewModel 单独算好再填
+                    sizeBytes = 0L,
+                    sizeReady = false,
                     latestAt = list.maxOf { it.updatedAt },
                 )
             }
@@ -813,7 +845,13 @@ fun DownloadScreen(
             onDismissRequest = { groupPendingDelete = null },
             title = { Text("删除《${group.title}》的离线内容？") },
             text = {
-                Text("将删除这部作品已下载的 ${group.tasks.size} 个章节（占用 ${formatBytes(group.sizeBytes)}）。在读书架与进度不受影响。")
+                Text(
+                    buildString {
+                        append("将删除这部作品已下载的 ${group.tasks.size} 个章节")
+                        if (group.sizeReady && group.sizeBytes > 0) append("（占用 ${formatBytes(group.sizeBytes)}）")
+                        append("。在读书架与进度不受影响。")
+                    },
+                )
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -919,7 +957,7 @@ private fun DownloadGroupCard(
                     text = buildString {
                         append(group.contentLabel)
                         append(" · ${group.completedCount}/${group.tasks.size} 话")
-                        if (group.sizeBytes > 0) append(" · ${formatBytes(group.sizeBytes)}")
+                        if (group.sizeReady && group.sizeBytes > 0) append(" · ${formatBytes(group.sizeBytes)}")
                         if (group.failedCount > 0) append(" · ${group.failedCount} 话失败")
                     },
                     style = MaterialTheme.typography.labelSmall,

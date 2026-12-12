@@ -54,10 +54,42 @@ private val DarkColorScheme = darkColorScheme(
     onSurfaceVariant = Color(0xFFC4C6D0),
 )
 
+/**
+ * 墨水屏配色：纯白底 + 近黑字 + 中灰次要信息。
+ * 墨水屏没有「动态取色」的余地，彩色会糊成脏灰，所以这里只给黑白灰，对比度拉到最高。
+ */
+private val EinkColorScheme = lightColorScheme(
+    primary = Color(0xFF000000),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFE6E6E6),
+    onPrimaryContainer = Color(0xFF000000),
+    secondary = Color(0xFF3A3A3A),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFEDEDED),
+    onSecondaryContainer = Color(0xFF000000),
+    tertiary = Color(0xFF1A1A1A),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFE0E0E0),
+    onTertiaryContainer = Color(0xFF000000),
+    background = Color(0xFFFFFFFF),
+    onBackground = Color(0xFF000000),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF000000),
+    surfaceVariant = Color(0xFFEFEFEF),
+    onSurfaceVariant = Color(0xFF3C3C3C),
+    outline = Color(0xFF6E6E6E),
+    outlineVariant = Color(0xFFC9C9C9),
+    error = Color(0xFF000000),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFEDEDED),
+    onErrorContainer = Color(0xFF000000),
+)
+
 @Composable
 fun PureCopyTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     dynamicColor: Boolean = true,
+    einkMode: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val darkTheme = when (themeMode) {
@@ -67,6 +99,8 @@ fun PureCopyTheme(
     }
 
     val colorScheme = when {
+        // 墨水屏一律白底黑字，不跟随系统深色，也不取色
+        einkMode -> EinkColorScheme
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)

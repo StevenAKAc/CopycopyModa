@@ -120,6 +120,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -150,6 +151,14 @@ class NovelReaderViewModel @Inject constructor(
     val uiState: StateFlow<NovelReaderUiState> = _uiState.asStateFlow()
 
     val settings: StateFlow<AppSettings> = prefs.settings
+        .map { s ->
+            // 墨水屏：上下滚动会让整屏反复刷新，改用覆盖翻页（整页换）
+            if (s.einkMode && s.novelPageMode == NovelPageMode.SCROLL) {
+                s.copy(novelPageMode = NovelPageMode.COVER)
+            } else {
+                s
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
 
     private var pathWord: String = ""

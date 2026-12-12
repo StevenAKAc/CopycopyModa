@@ -58,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -315,6 +316,9 @@ fun BookshelfScreen(
     val folders by viewModel.folders.collectAsState()
     val filter by viewModel.filterState.collectAsState()
     val isLoggedIn by viewModel.isLoggedIn.collectAsState()
+    val einkMode = com.purecopy.reader.core.ui.LocalEinkMode.current
+    // 墨水屏分页：筛选/类型变化时回到第一页
+    var einkPage by remember(filter, state.contentType) { mutableIntStateOf(0) }
 
     // 全局横幅（根 Scaffold 持有），切页面不中断倒计时
     val snackbarHostState = LocalAppSnackbar.current
@@ -448,6 +452,38 @@ fun BookshelfScreen(
                         else -> "在作品详情页点击「加入书架」，无需登录即可本地追更"
                     }
                     EmptyStateView(title = emptyTitle, subtitle = emptySubtitle)
+                } else if (einkMode) {
+                    // 墨水屏：一屏 4×3，按钮整页翻，无惯性滚动
+                    com.purecopy.reader.core.ui.EinkPagedGrid(
+                        itemCount = shelfItems.size,
+                        page = einkPage,
+                        onPageChange = { einkPage = it },
+                        modifier = Modifier.fillMaxSize(),
+                    ) { i ->
+                        val item = shelfItems[i]
+                        val type = runCatching { ContentType.valueOf(item.contentType) }
+                            .getOrDefault(ContentType.MANGA)
+                        val progressCaption = when {
+                            item.lastReadChapterName.isNotBlank() -> "读至 ${item.lastReadChapterName}"
+                            item.remoteLatestChapterName.isNotBlank() -> "最新 ${item.remoteLatestChapterName}"
+                            else -> ""
+                        }
+                        WorkGridCard(
+                            work = com.purecopy.reader.domain.model.WorkSummary(
+                                sourceId = item.sourceId,
+                                contentType = type,
+                                pathWord = item.pathWord,
+                                uuid = item.uuid,
+                                title = item.title,
+                                cover = item.cover,
+                                authors = item.authors.split(" / ").filter { it.isNotBlank() },
+                                lastChapterName = progressCaption.ifBlank { null },
+                            ),
+                            showUpdateDot = item.hasUpdate,
+                            onClick = { onOpenDetail(type, item.pathWord) },
+                            onLongClick = { moveTarget = item },
+                        )
+                    }
                 } else {
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(minSize = 94.dp),
