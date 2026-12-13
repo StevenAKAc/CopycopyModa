@@ -63,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
+import com.purecopy.reader.core.ui.LocalEinkMode
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -82,6 +83,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -209,7 +211,7 @@ class MangaReaderViewModel @Inject constructor(
         .map { s ->
             // 墨水屏：竖滑条漫是滚动 + 长图，没法按页刷新，默认改成左右整页翻
             if (s.einkMode && s.mangaReadMode == MangaReadMode.WEBTOON) {
-                s.copy(mangaReadMode = MangaReadMode.LEFT_TO_RIGHT)
+                s.copy(mangaReadMode = MangaReadMode.RIGHT_TO_LEFT)
             } else {
                 s
             }
@@ -467,6 +469,23 @@ fun MangaReaderScreen(
     val state by viewModel.uiState.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val context = LocalContext.current
+    // 全屏阅读：进入就隐藏状态栏，从顶部下滑可临时唤出（普通包与墨水屏一致）
+    val readerView = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        val window = (readerView.context as? android.app.Activity)?.window
+        val controller = window?.let {
+            androidx.core.view.WindowCompat.getInsetsController(it, readerView)
+        }
+        controller?.let {
+            it.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            it.hide(androidx.core.view.WindowInsetsCompat.Type.statusBars())
+        }
+        onDispose {
+            controller?.show(androidx.core.view.WindowInsetsCompat.Type.statusBars())
+        }
+    }
+
     val scope = rememberCoroutineScope()
 
     var showControls by remember { mutableStateOf(false) }
@@ -787,6 +806,8 @@ fun MangaReaderScreen(
                     HorizontalPager(
                         state = pagerState,
                         reverseLayout = isRtl,
+                        // 墨水屏：手指滑动会拖出一片残影，翻页只走点击/按钮
+                        userScrollEnabled = !LocalEinkMode.current,
                         modifier = Modifier.fillMaxSize(),
                     ) { pageIndex ->
                         if (doublePage) {
@@ -969,15 +990,53 @@ fun MangaReaderScreen(
     }
 
     if (showCatalogSheet) {
+        // 墨水屏：目录按页翻，不滚动
+        val einkCatalog = LocalEinkMode.current
+        var catalogPage by remember { mutableIntStateOf(0) }
+        val perPage = 10
+        val catalogPages = ((state.catalog.size + perPage - 1) / perPage).coerceAtLeast(1)
+        val safeCatalogPage = catalogPage.coerceIn(0, catalogPages - 1)
+        val visibleCatalog = if (einkCatalog) {
+            state.catalog.drop(safeCatalogPage * perPage).take(perPage)
+        } else {
+            state.catalog
+        }
         ModalBottomSheet(onDismissRequest = { showCatalogSheet = false }) {
+            // 弹窗是独立窗口，Activity 的音量键拦截到这里收不到，只能在弹窗内自己接
+            val keyRequester = remember { FocusRequester() }
+            LaunchedEffect(Unit) { runCatching { keyRequester.requestFocus() } }
+            Box(
+                Modifier
+                    .size(1.dp)
+                    .focusRequester(keyRequester)
+                    .focusable()
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) {
+                            false
+                        } else when (event.key) {
+                            androidx.compose.ui.input.key.Key.VolumeDown -> {
+                                if (safeCatalogPage < catalogPages - 1) catalogPage = safeCatalogPage + 1
+                                true
+                            }
+                            androidx.compose.ui.input.key.Key.VolumeUp -> {
+                                if (safeCatalogPage > 0) catalogPage = safeCatalogPage - 1
+                                true
+                            }
+                            else -> false
+                        }
+                    },
+            )
             Text(
                 text = "章节目录（${state.catalog.size}）",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
             )
-            LazyColumn(modifier = Modifier.fillMaxWidth().height(420.dp)) {
-                items(state.catalog, key = { it.id }) { chap ->
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().height(420.dp),
+                userScrollEnabled = !einkCatalog,
+            ) {
+                items(visibleCatalog, key = { it.id }) { chap ->
                     val current = chap.id == state.activeChapterId
                     ListItem(
                         headlineContent = {
@@ -998,6 +1057,13 @@ fun MangaReaderScreen(
                     )
                     HorizontalDivider()
                 }
+            }
+            if (einkCatalog) {
+                com.purecopy.reader.core.ui.EinkPagerBar(
+                    page = safeCatalogPage,
+                    pageCount = catalogPages,
+                    onPageChange = { catalogPage = it },
+                )
             }
         }
     }

@@ -77,6 +77,7 @@ data class RestoreSummary(
 
 @Singleton
 class BackupManager @Inject constructor(
+    @dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context,
     private val bookshelfDao: BookshelfDao,
     private val historyDao: ReadingHistoryDao,
     private val folderDao: BookshelfFolderDao,
@@ -98,9 +99,9 @@ class BackupManager @Inject constructor(
         val payload = PureCopyBackupPayload(
             schemaVersion = 3,
             exportedAt = System.currentTimeMillis(),
-            bookshelf = bookshelfDao.getAll(),
-            folders = folderDao.getAll(),
-            history = historyDao.getAll(),
+            bookshelf = bookshelfDao.getAllWithDeleted(),
+            folders = folderDao.getAllWithDeleted(),
+            history = historyDao.getAllWithDeleted(),
             readingSessions = sessionDao.getAll().filter { it.startedAt >= SESSION_RETENTION_CUTOFF },
             preferences = BackupPreferencesSnapshot(
                 themeMode = settings.themeMode,
@@ -128,16 +129,65 @@ class BackupManager @Inject constructor(
         return json.encodeToString(payload)
     }
 
+    /**
+     * 合并预演：只算不写，返回报告供 UI 二次确认。
+     * 与 [importJson] 共用同一套规则，避免「预演说一套、真做另一套」。
+     */
+    suspend fun previewMerge(rawJson: String): SnapshotMerger.Report = withContext(Dispatchers.IO) {
+        val payload = json.decodeFromString<PureCopyBackupPayload>(rawJson)
+        val (folders, _) = SnapshotMerger.mergeFolders(folderDao.getAllWithDeleted(), payload.folders)
+        val (_, bookReport) = SnapshotMerger.mergeBookshelf(
+            local = bookshelfDao.getAllWithDeleted(),
+            remote = payload.bookshelf,
+            validFolderIds = folders.filter { it.deletedAt == 0L }.map { it.id }.toSet(),
+        )
+        val (_, historyReport) = SnapshotMerger.mergeHistory(historyDao.getAllWithDeleted(), payload.history)
+        val (_, sessionReport) = SnapshotMerger.mergeSessions(sessionDao.getAll(), payload.readingSessions)
+        bookReport.copy(
+            historyAdded = historyReport.historyAdded,
+            historyUpdated = historyReport.historyUpdated,
+            sessionsAdded = sessionReport.sessionsAdded,
+            sessionsDeduped = sessionReport.sessionsDeduped,
+            sessionsDropped = sessionReport.sessionsDropped,
+            totalDurationBefore = sessionReport.totalDurationBefore,
+            totalDurationAfter = sessionReport.totalDurationAfter,
+        )
+    }
+
+    /** 把当前状态写进 filesDir/pre-merge-<ts>.json，只留最近 7 份。 */
+    private suspend fun writePreMergeSnapshot() {
+        val dir = java.io.File(appContext.filesDir, "pre-merge").apply { mkdirs() }
+        val file = java.io.File(dir, "pre-merge-${System.currentTimeMillis()}.json")
+        file.writeText(exportJson())
+        dir.listFiles()?.sortedByDescending { it.name }?.drop(7)?.forEach { it.delete() }
+    }
+
     suspend fun importJson(rawJson: String): RestoreSummary {
         val payload = json.decodeFromString<PureCopyBackupPayload>(rawJson)
 
-        // 先恢复文件夹，再恢复书：否则书上的 folderId 会指向不存在的文件夹
-        payload.folders.forEach { folderDao.upsert(it) }
-        val validFolderIds = folderDao.getAll().map { it.id }.toSet()
-        val normalized = normalizeFolderIds(payload.bookshelf, validFolderIds)
-        val mergedShelf = mergeBookshelf(bookshelfDao.getAll(), normalized)
-        val mergedHistory = mergeHistory(historyDao.getAll(), payload.history)
-        val sessionsToAdd = mergeSessions(sessionDao.getAll(), payload.readingSessions)
+        // 合并前先留一份当前状态，误合并可以手工回滚
+        runCatching { writePreMergeSnapshot() }
+
+        // 先合并文件夹（同名视为同一个文件夹），再把书上的 folderId 重映射过来，
+        // 否则跨设备恢复会出现「两个同名文件夹」或书指向不存在的文件夹
+        val (mergedFolders, folderResult) = SnapshotMerger.mergeFolders(folderDao.getAllWithDeleted(), payload.folders)
+        val (remapped, _) = folderResult
+        mergedFolders.forEach { folderDao.upsert(it) }
+        val validFolderIds = mergedFolders.filter { it.deletedAt == 0L }.map { it.id }.toSet()
+
+        val (mergedShelf, _) = SnapshotMerger.mergeBookshelf(
+            local = bookshelfDao.getAllWithDeleted(),
+            remote = payload.bookshelf,
+            folderRemap = remapped,
+            validFolderIds = validFolderIds,
+        )
+        val (mergedHistory, _) = SnapshotMerger.mergeHistory(historyDao.getAllWithDeleted(), payload.history)
+        val (mergedSessions, sessionReport) = SnapshotMerger.mergeSessions(
+            local = sessionDao.getAll(),
+            remote = payload.readingSessions,
+        )
+        val existingSessionIds = sessionDao.getAll().map { it.id }.toSet()
+        val sessionsToAdd = mergedSessions.filter { it.id == 0L || it.id !in existingSessionIds }
 
         bookshelfDao.upsertAll(mergedShelf)
         historyDao.upsertAll(mergedHistory)
@@ -204,7 +254,10 @@ class BackupManager @Inject constructor(
         fileUrl
     }
 
-    suspend fun restoreFromWebDav(): RestoreSummary = withContext(Dispatchers.IO) {
+    suspend fun restoreFromWebDav(): RestoreSummary = importJson(fetchWebDavJson())
+
+    /** 只把云端备份拉下来（不写库），供「预演 → 确认」流程使用。 */
+    suspend fun fetchWebDavJson(): String = withContext(Dispatchers.IO) {
         val cfg = prefs.current()
         val (dirUrl, fileUrl, auth) = resolveWebDavTargets(cfg.webDavUrl, cfg.webDavRemoteDir, cfg.webDavUsername, cfg.webDavPassword)
         val client = clientManager.buildPlainClient(useProxy = true)
@@ -240,7 +293,7 @@ class BackupManager @Inject constructor(
             throw lastError ?: IOException("WebDAV 下载备份失败（未找到备份文件）")
         }
         if (raw.isBlank()) throw IOException("WebDAV 备份文件为空")
-        importJson(raw)
+        raw
     }
 
     suspend fun testWebDavConnection(): Int = withContext(Dispatchers.IO) {

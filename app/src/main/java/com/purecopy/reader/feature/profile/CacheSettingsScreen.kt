@@ -69,10 +69,13 @@ class DetailCacheSettingsViewModel @Inject constructor(
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    /**
+     * 滑块拖动：只落库，不弹提示。
+     * 每挪一格弹一次会连成一串提示条挡住界面，而数值本身就显示在滑块旁边，不需要额外反馈。
+     */
     fun setLimit(limit: Int) {
         viewModelScope.launch {
-            prefs.updateDetailCacheLimit(limit)
-            _message.value = "缓存上限已设为 ${limit.coerceIn(DetailCache.MIN_LIMIT, DetailCache.MAX_LIMIT)} 部"
+            prefs.updateDetailCacheLimit(limit.coerceIn(DetailCache.MIN_LIMIT, DetailCache.MAX_LIMIT))
         }
     }
 

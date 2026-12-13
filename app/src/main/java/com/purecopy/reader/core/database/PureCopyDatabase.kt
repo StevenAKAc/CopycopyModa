@@ -11,7 +11,7 @@ import androidx.room.RoomDatabase
         DownloadTaskEntity::class,
         ReadingSessionEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class PureCopyDatabase : RoomDatabase() {

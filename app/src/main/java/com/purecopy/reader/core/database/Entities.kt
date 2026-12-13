@@ -33,6 +33,8 @@ data class BookshelfEntity(
      * Set when the book is added and bumped every time reading progress is recorded.
      */
     val lastReadAt: Long = System.currentTimeMillis(),
+    /** 墓碑：>0 表示这条已被删除（跨设备合并要靠它，防止「删了又回来」） */
+    val deletedAt: Long = 0L,
 )
 
 /**
@@ -48,6 +50,8 @@ data class BookshelfFolderEntity(
     val contentType: String,
     val sortOrder: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
+    /** 墓碑：>0 表示已删除 */
+    val deletedAt: Long = 0L,
 )
 
 @Serializable
@@ -65,6 +69,8 @@ data class ReadingHistoryEntity(
     val chapterName: String,
     val position: Int = 0,
     val readAt: Long = System.currentTimeMillis(),
+    /** 墓碑：>0 表示这条已被删除 */
+    val deletedAt: Long = 0L,
 )
 
 @Serializable

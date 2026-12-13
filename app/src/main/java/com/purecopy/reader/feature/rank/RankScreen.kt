@@ -1,7 +1,9 @@
 package com.purecopy.reader.feature.rank
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +19,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -24,9 +27,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -159,7 +164,7 @@ class RankViewModel @Inject constructor(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun RankScreen(
     onOpenSearch: (ContentType) -> Unit,
@@ -169,7 +174,8 @@ fun RankScreen(
     val state by viewModel.uiState.collectAsState()
     val gridState = rememberLazyGridState()
     val einkMode = com.purecopy.reader.core.ui.LocalEinkMode.current
-    var einkPage by remember(state.contentType, state.dateType) { mutableIntStateOf(0) }
+    var filtersExpanded by remember { mutableStateOf(false) }
+    var einkPage by rememberSaveable(state.contentType, state.dateType) { mutableStateOf(0) }
 
     val shouldLoadMore by remember {
         derivedStateOf {
@@ -205,7 +211,50 @@ fun RankScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            LazyRow(
+            if (einkMode) {
+                // 墨水屏：筛选整体向下展开，不做横向滑动
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { filtersExpanded = !filtersExpanded }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "筛选：${state.dateType.label}" +
+                            if (state.contentType == ContentType.MANGA) " · ${state.audienceType.label}" else "",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(if (filtersExpanded) "收起" else "展开", style = MaterialTheme.typography.labelLarge)
+                }
+                if (filtersExpanded) {
+                    androidx.compose.foundation.layout.FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        RankDateType.entries.forEach { dt ->
+                            FilterChip(
+                                selected = state.dateType == dt,
+                                onClick = { viewModel.selectDate(dt) },
+                                label = { Text(dt.label) },
+                            )
+                        }
+                        if (state.contentType == ContentType.MANGA) {
+                            AudienceType.entries.forEach { aud ->
+                                FilterChip(
+                                    selected = state.audienceType == aud,
+                                    onClick = { viewModel.selectAudience(aud) },
+                                    label = { Text(aud.label) },
+                                )
+                            }
+                        }
+                    }
+                }
+            } else LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {

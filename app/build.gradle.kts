@@ -33,8 +33,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // versionCode 采用「主*10000 + 次*100 + 修订」编码，便于后续升级
-        versionCode = 10400
-        versionName = "1.4.0"
+        versionCode = 10500
+        versionName = "1.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

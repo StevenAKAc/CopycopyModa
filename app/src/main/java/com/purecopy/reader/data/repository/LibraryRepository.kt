@@ -92,7 +92,7 @@ class LibraryRepository @Inject constructor(
     /** Deleting a folder keeps the books: they simply return to the shelf root. */
     suspend fun deleteFolder(folder: BookshelfFolderEntity) {
         bookshelfDao.clearFolder(folder.id)
-        folderDao.deleteById(folder.id)
+        folderDao.markDeleted(folder.id)
     }
 
     suspend fun moveToFolder(item: BookshelfEntity, folderId: String) {
@@ -108,7 +108,7 @@ class LibraryRepository @Inject constructor(
     suspend fun toggleBookshelf(detail: WorkDetail): Boolean {
         val existing = bookshelfDao.getItem(detail.sourceId, detail.contentType.name, detail.pathWord)
         return if (existing != null) {
-            bookshelfDao.delete(detail.sourceId, detail.contentType.name, detail.pathWord)
+            bookshelfDao.markDeleted(detail.sourceId, detail.contentType.name, detail.pathWord)
             false
         } else {
             val history = historyDao.getOne(detail.sourceId, detail.contentType.name, detail.pathWord)
@@ -135,7 +135,7 @@ class LibraryRepository @Inject constructor(
     }
 
     suspend fun removeFromBookshelf(item: BookshelfEntity) {
-        bookshelfDao.delete(item.sourceId, item.contentType, item.pathWord)
+        bookshelfDao.markDeleted(item.sourceId, item.contentType, item.pathWord)
     }
 
     /**
@@ -219,7 +219,7 @@ class LibraryRepository @Inject constructor(
     }
 
     suspend fun deleteHistory(type: ContentType, pathWord: String) {
-        historyDao.deleteOne(source.sourceId, type.name, pathWord)
+        historyDao.markDeleted(source.sourceId, type.name, pathWord)
     }
 
     suspend fun clearHistory() = historyDao.clearAll()

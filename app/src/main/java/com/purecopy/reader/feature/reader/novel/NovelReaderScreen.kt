@@ -65,6 +65,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import com.purecopy.reader.core.ui.LocalEinkMode
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -84,6 +85,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -153,11 +155,16 @@ class NovelReaderViewModel @Inject constructor(
     val settings: StateFlow<AppSettings> = prefs.settings
         .map { s ->
             // 墨水屏：上下滚动会让整屏反复刷新，改用覆盖翻页（整页换）
-            if (s.einkMode && s.novelPageMode == NovelPageMode.SCROLL) {
-                s.copy(novelPageMode = NovelPageMode.COVER)
-            } else {
-                s
-            }
+            if (!s.einkMode) return@map s
+            // 墨水屏：默认纯白纸张（第一个配色），翻页改覆盖翻页
+            s.copy(
+                novelPageMode = if (s.novelPageMode == NovelPageMode.SCROLL) {
+                    NovelPageMode.COVER
+                } else {
+                    s.novelPageMode
+                },
+                novelTheme = NovelThemePreset.PAPER,
+            )
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
 
@@ -318,6 +325,23 @@ fun NovelReaderScreen(
     val state by viewModel.uiState.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val context = LocalContext.current
+    // 全屏阅读：进入就隐藏状态栏，从顶部下滑可临时唤出（普通包与墨水屏一致）
+    val readerView = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        val window = (readerView.context as? android.app.Activity)?.window
+        val controller = window?.let {
+            androidx.core.view.WindowCompat.getInsetsController(it, readerView)
+        }
+        controller?.let {
+            it.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            it.hide(androidx.core.view.WindowInsetsCompat.Type.statusBars())
+        }
+        onDispose {
+            controller?.show(androidx.core.view.WindowInsetsCompat.Type.statusBars())
+        }
+    }
+
     val scope = rememberCoroutineScope()
 
     var showControls by remember { mutableStateOf(false) }
@@ -533,6 +557,8 @@ fun NovelReaderScreen(
                     } else {
                         HorizontalPager(
                             state = pagerState,
+                            // 墨水屏：翻页只走点击/按钮，不要滑动
+                            userScrollEnabled = !LocalEinkMode.current,
                             modifier = Modifier.fillMaxSize(),
                         ) { pageIndex ->
                             val slice = pages.getOrNull(pageIndex)
@@ -711,14 +737,49 @@ fun NovelReaderScreen(
     }
 
     if (showTocSheet && rawContent != null) {
+        // 墨水屏：小节目录按页翻，不滚动
+        val einkToc = LocalEinkMode.current
+        var tocPage by remember { mutableIntStateOf(0) }
+        val tocPerPage = 10
+        val tocItems = rawContent.sectionTitles
+        val tocPages = ((tocItems.size + tocPerPage - 1) / tocPerPage).coerceAtLeast(1)
+        val safeTocPage = tocPage.coerceIn(0, tocPages - 1)
+        val visibleToc = if (einkToc) tocItems.drop(safeTocPage * tocPerPage).take(tocPerPage) else tocItems
         ModalBottomSheet(onDismissRequest = { showTocSheet = false }) {
+            // 弹窗是独立窗口，Activity 的音量键拦截到这里收不到，只能在弹窗内自己接
+            val keyRequester = remember { FocusRequester() }
+            LaunchedEffect(Unit) { runCatching { keyRequester.requestFocus() } }
+            Box(
+                Modifier
+                    .size(1.dp)
+                    .focusRequester(keyRequester)
+                    .focusable()
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) {
+                            false
+                        } else when (event.key) {
+                            androidx.compose.ui.input.key.Key.VolumeDown -> {
+                                if (safeTocPage < tocPages - 1) tocPage = safeTocPage + 1
+                                true
+                            }
+                            androidx.compose.ui.input.key.Key.VolumeUp -> {
+                                if (safeTocPage > 0) tocPage = safeTocPage - 1
+                                true
+                            }
+                            else -> false
+                        }
+                    },
+            )
             Text(
                 text = "卷内小节目录",
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
             )
-            LazyColumn(modifier = Modifier.fillMaxWidth().height(360.dp)) {
-                items(rawContent.sectionTitles) { (secTitle, blockIdx) ->
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().height(360.dp),
+                userScrollEnabled = !einkToc,
+            ) {
+                items(visibleToc) { (secTitle, blockIdx) ->
                     ListItem(
                         headlineContent = { Text(ChineseConverter.toSimplified(secTitle, settings.novelConvertT2S)) },
                         modifier = Modifier.clickable {
@@ -735,6 +796,13 @@ fun NovelReaderScreen(
                     )
                     HorizontalDivider()
                 }
+            }
+            if (einkToc) {
+                com.purecopy.reader.core.ui.EinkPagerBar(
+                    page = safeTocPage,
+                    pageCount = tocPages,
+                    onPageChange = { tocPage = it },
+                )
             }
         }
     }

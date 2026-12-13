@@ -12,10 +12,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -119,6 +127,27 @@ fun EinkPagedGrid(
     }
 }
 
+/** 音量键 → 翻页的路由：当前页面有翻页条时由它接管，没有就还给系统音量。 */
+object EinkPagerKeyRouter {
+    @Volatile
+    private var handler: ((forward: Boolean) -> Unit)? = null
+
+    fun register(h: (forward: Boolean) -> Unit) {
+        handler = h
+    }
+
+    fun clear(h: (forward: Boolean) -> Unit) {
+        if (handler === h) handler = null
+    }
+
+    /** @return true 表示这次音量键被翻页消费掉了 */
+    fun dispatch(forward: Boolean): Boolean {
+        val h = handler ?: return false
+        h(forward)
+        return true
+    }
+}
+
 @Composable
 fun EinkPagerBar(
     page: Int,
@@ -126,26 +155,76 @@ fun EinkPagerBar(
     onPageChange: (page: Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var showJump by remember { mutableStateOf(false) }
+    var jumpText by remember { mutableStateOf("") }
+
+    val step: (Boolean) -> Unit = remember(page, pageCount, onPageChange) {
+        { forward ->
+            val target = if (forward) page + 1 else page - 1
+            if (target in 0 until pageCount) onPageChange(target)
+        }
+    }
+    DisposableEffect(step) {
+        EinkPagerKeyRouter.register(step)
+        onDispose { EinkPagerKeyRouter.clear(step) }
+    }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Spacer(Modifier.weight(1f))
+        // 页码可点：输入页码直接跳转（范围内才接受）
+        OutlinedButton(onClick = {
+            jumpText = (page + 1).toString()
+            showJump = true
+        }) {
+            Text("${page + 1} / $pageCount")
+        }
+        Spacer(Modifier.width(8.dp))
+        // 上一页/下一页紧挨着靠右，手指不用来回找
         OutlinedButton(
-            onClick = { if (page > 0) onPageChange(page - 1) },
+            onClick = { step(false) },
             enabled = page > 0,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         ) { Text("上一页") }
-        Text(
-            text = "${page + 1} / $pageCount",
-            modifier = Modifier.weight(1f),
-            textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-        )
+        Spacer(Modifier.width(6.dp))
         OutlinedButton(
-            onClick = { if (page < pageCount - 1) onPageChange(page + 1) },
+            onClick = { step(true) },
             enabled = page < pageCount - 1,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         ) { Text("下一页") }
+    }
+
+    if (showJump) {
+        AlertDialog(
+            onDismissRequest = { showJump = false },
+            title = { Text("跳到第几页") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = jumpText,
+                        onValueChange = { raw -> jumpText = raw.filter { it.isDigit() }.take(4) },
+                        singleLine = true,
+                        label = { Text("1 – $pageCount") },
+                    )
+                    Text(
+                        text = "也可以按音量键翻页",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = jumpText.toIntOrNull()
+                    if (target != null && target in 1..pageCount) onPageChange(target - 1)
+                    showJump = false
+                }) { Text("跳转") }
+            },
+            dismissButton = { TextButton(onClick = { showJump = false }) { Text("取消") } },
+        )
     }
 }

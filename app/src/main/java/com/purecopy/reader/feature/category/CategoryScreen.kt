@@ -1,10 +1,13 @@
 package com.purecopy.reader.feature.category
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
@@ -27,9 +30,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -325,7 +330,7 @@ class CategoryViewModel @Inject constructor(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CategoryScreen(
     onOpenSearch: (ContentType) -> Unit,
@@ -335,8 +340,10 @@ fun CategoryScreen(
     val state by viewModel.uiState.collectAsState()
     val gridState = rememberLazyGridState()
     val einkMode = com.purecopy.reader.core.ui.LocalEinkMode.current
-    var einkPage by remember(state.contentType, state.selectedThemes, state.selectedTop) {
-        mutableIntStateOf(0)
+    // 墨水屏：筛选不做横向滑动，点一下整体向下展开（类似番剧软件的筛选面板）
+    var filtersExpanded by remember { mutableStateOf(false) }
+    var einkPage by rememberSaveable(state.contentType, state.selectedThemes, state.selectedTop) {
+        mutableStateOf(0)
     }
 
     val shouldLoadMore by remember {
@@ -373,7 +380,55 @@ fun CategoryScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            if (state.options.themes.isNotEmpty()) {
+            if (einkMode) {
+                val summary = buildList {
+                    if (state.selectedThemes.isNotEmpty()) add("题材 ${state.selectedThemes.size}")
+                    if (state.selectedTop.isNotBlank()) add("地区 " + state.options.regions.firstOrNull { it.pathWord == state.selectedTop }?.name.orEmpty())
+                    add("排序 " + (state.options.orderings.firstOrNull { it.pathWord == state.selectedOrdering }?.name ?: "默认"))
+                }.joinToString(" · ")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { filtersExpanded = !filtersExpanded }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("筛选：$summary", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Text(if (filtersExpanded) "收起" else "展开", style = MaterialTheme.typography.labelLarge)
+                }
+                if (filtersExpanded) {
+                    androidx.compose.foundation.layout.FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        state.options.themes.forEach { tag ->
+                            val isAll = tag.pathWord.isBlank()
+                            FilterChip(
+                                selected = if (isAll) state.selectedThemes.isEmpty() else tag.pathWord in state.selectedThemes,
+                                onClick = { viewModel.toggleTheme(tag.pathWord) },
+                                label = { Text(tag.name) },
+                            )
+                        }
+                        state.options.regions.forEach { tag ->
+                            FilterChip(
+                                selected = state.selectedTop == tag.pathWord,
+                                onClick = { viewModel.selectTop(tag.pathWord) },
+                                label = { Text(tag.name) },
+                            )
+                        }
+                        state.options.orderings.forEach { tag ->
+                            FilterChip(
+                                selected = state.selectedOrdering == tag.pathWord,
+                                onClick = { viewModel.selectOrdering(tag.pathWord) },
+                                label = { Text(tag.name) },
+                            )
+                        }
+                    }
+                }
+            } else if (state.options.themes.isNotEmpty()) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -409,7 +464,7 @@ fun CategoryScreen(
                 }
             }
 
-            LazyRow(
+            if (!einkMode) LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {

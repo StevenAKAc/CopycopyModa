@@ -61,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -318,7 +319,7 @@ fun BookshelfScreen(
     val isLoggedIn by viewModel.isLoggedIn.collectAsState()
     val einkMode = com.purecopy.reader.core.ui.LocalEinkMode.current
     // 墨水屏分页：筛选/类型变化时回到第一页
-    var einkPage by remember(filter, state.contentType) { mutableIntStateOf(0) }
+    var einkPage by rememberSaveable(filter, state.contentType) { mutableStateOf(0) }
 
     // 全局横幅（根 Scaffold 持有），切页面不中断倒计时
     val snackbarHostState = LocalAppSnackbar.current

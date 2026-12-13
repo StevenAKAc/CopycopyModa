@@ -10,10 +10,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -42,8 +44,8 @@ fun EinkHomeFeed(
         EmptyStateView("暂无首页内容", "回上一页重试，或在网络工具箱切换域名", modifier)
         return
     }
-    var sectionIndex by remember(sections) { mutableIntStateOf(0) }
-    var page by remember(sections) { mutableIntStateOf(0) }
+    var sectionIndex by rememberSaveable { mutableStateOf(0) }
+    var page by rememberSaveable(sectionIndex) { mutableStateOf(0) }
     val index = sectionIndex.coerceIn(0, sections.lastIndex)
     val section = sections[index]
 

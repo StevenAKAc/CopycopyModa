@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -31,6 +32,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -66,6 +68,9 @@ import javax.inject.Inject
 data class BackupUiState(
     val busy: Boolean = false,
     val message: String? = null,
+    /** 待确认的合并：原始 JSON 与预演报告（数据合并是高危操作，必须先给人看一眼） */
+    val pendingImport: String? = null,
+    val mergeReport: String? = null,
 )
 
 @HiltViewModel
@@ -100,6 +105,33 @@ class BackupViewModel @Inject constructor(
                 _uiState.update { it.copy(busy = false, message = "导出失败：${err.localizedMessage}") }
             }
         }
+    }
+
+    /** 先预演、再让人确认：只算不写，避免点一下就改了数据。 */
+    fun previewImport(raw: String) {
+        if (_uiState.value.busy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true) }
+            runCatching { backupManager.previewMerge(raw) }
+                .onSuccess { report ->
+                    _uiState.update {
+                        it.copy(busy = false, pendingImport = raw, mergeReport = report.describe())
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(busy = false, message = "备份文件无法读取：${err.localizedMessage}") }
+                }
+        }
+    }
+
+    fun cancelImport() {
+        _uiState.update { it.copy(pendingImport = null, mergeReport = null) }
+    }
+
+    fun confirmImport() {
+        val raw = _uiState.value.pendingImport ?: return
+        _uiState.update { it.copy(pendingImport = null, mergeReport = null) }
+        importFromJson(raw)
     }
 
     fun importFromJson(raw: String) {
@@ -156,14 +188,11 @@ class BackupViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true) }
             prefs.updateWebDav(url, user, pass, dir)
-            runCatching { backupManager.restoreFromWebDav() }
-                .onSuccess { summary ->
-                    _uiState.update {
-                        it.copy(
-                            busy = false,
-                            message = "云端同步成功：合并 ${summary.bookshelfMerged} 条书架、${summary.foldersMerged} 个文件夹与 ${summary.historyMerged} 条历史",
-                        )
-                    }
+            // 云端拉取同样先预演，确认后才写库
+            runCatching { backupManager.fetchWebDavJson() }
+                .onSuccess { raw ->
+                    _uiState.update { it.copy(busy = false) }
+                    previewImport(raw)
                 }
                 .onFailure { err ->
                     _uiState.update { it.copy(busy = false, message = err.localizedMessage ?: "拉取失败") }
@@ -211,7 +240,7 @@ fun BackupWebDavScreen(
         if (uri != null) {
             runCatching {
                 val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
-                if (raw.isNotBlank()) viewModel.importFromJson(raw)
+                if (raw.isNotBlank()) viewModel.previewImport(raw)
             }
         }
     }
@@ -334,5 +363,39 @@ fun BackupWebDavScreen(
             }
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    // 合并预演：把「会发生什么」先摆出来，确认后才真正写库
+    uiState.pendingImport?.let { _ ->
+        AlertDialog(
+            onDismissRequest = viewModel::cancelImport,
+            title = { Text("确认合并这份备份？") },
+            text = {
+                Column {
+                    Text(
+                        text = "合并不会覆盖本地数据：两边取并集，冲突按时间取新，阅读时长按会话去重、不会翻倍。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = uiState.mergeReport ?: "",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "导入前会自动留一份 pre-merge 快照，可在文件管理里回滚。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmImport) { Text("确认合并") }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::cancelImport) { Text("取消") }
+            },
+        )
     }
 }

@@ -110,6 +110,11 @@ data class AppSettings(
     val einkMode: Boolean = com.purecopy.reader.BuildConfig.EINK_VARIANT,
     /** 详情页缓存池上限（部），漫画与轻小说共池 */
     val detailCacheLimit: Int = 12,
+    /**
+     * 同时下载的章节数（1–16，默认 8）。
+     * 以前一次把几百话全塞给 WorkManager，实际并行数不受控，既容易失败又抢前台带宽。
+     */
+    val downloadParallelism: Int = 8,
     // Account (optional)
     val copyToken: String = "",
     val copyUsername: String = "",
@@ -171,6 +176,7 @@ class AppPreferencesRepository @Inject constructor(
         val LARGE_SCREEN_MODE = booleanPreferencesKey("large_screen_mode")
         val EINK_MODE = booleanPreferencesKey("eink_mode")
         val DETAIL_CACHE_LIMIT = intPreferencesKey("detail_cache_limit")
+        val DOWNLOAD_PARALLELISM = intPreferencesKey("download_parallelism")
 
         val COPY_TOKEN = stringPreferencesKey("copy_token")
         val COPY_USERNAME = stringPreferencesKey("copy_username")
@@ -230,6 +236,7 @@ class AppPreferencesRepository @Inject constructor(
             largeScreenMode = p[Keys.LARGE_SCREEN_MODE] ?: false,
             einkMode = p[Keys.EINK_MODE] ?: com.purecopy.reader.BuildConfig.EINK_VARIANT,
             detailCacheLimit = p[Keys.DETAIL_CACHE_LIMIT] ?: 12,
+            downloadParallelism = (p[Keys.DOWNLOAD_PARALLELISM] ?: 8).coerceIn(1, 16),
             copyToken = p[Keys.COPY_TOKEN] ?: "",
             copyUsername = p[Keys.COPY_USERNAME] ?: "",
             copyNickname = p[Keys.COPY_NICKNAME] ?: "",
@@ -355,6 +362,10 @@ class AppPreferencesRepository @Inject constructor(
 
     suspend fun updateEinkMode(enabled: Boolean) {
         context.dataStore.edit { it[Keys.EINK_MODE] = enabled }
+    }
+
+    suspend fun updateDownloadParallelism(value: Int) {
+        context.dataStore.edit { it[Keys.DOWNLOAD_PARALLELISM] = value.coerceIn(1, 16) }
     }
 
     suspend fun updateDetailCacheLimit(limit: Int) {

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FileDownload
@@ -40,6 +41,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -344,7 +346,8 @@ class DownloadViewModel @Inject constructor(
                     pathWord = list[0].pathWord,
                     tasks = list.sortedBy { it.createdAt },
                     completedCount = list.count { it.status == "COMPLETED" },
-                    failedCount = list.count { it.status == "FAILED" || it.status == "PAUSED" },
+                    // 暂停是用户主动的，不该算「网络中断」
+                    failedCount = list.count { it.status == "FAILED" },
                     // 这里不能碰磁盘：占空间由 ViewModel 单独算好再填
                     sizeBytes = 0L,
                     sizeReady = false,
@@ -356,6 +359,46 @@ class DownloadViewModel @Inject constructor(
 
     fun retry(task: DownloadTaskEntity) {
         viewModelScope.launch { downloadManager.retryTask(task) }
+    }
+
+    /** 批量操作：按 taskId 从当前分组里取实体。 */
+    private fun tasksOf(ids: Set<String>) =
+        groups.value.flatMap { it.tasks }.filter { it.taskId in ids }
+
+    fun batchResume(ids: Set<String>) {
+        val tasks = tasksOf(ids)
+        if (tasks.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { downloadManager.resumeTasks(tasks) }
+            _message.value = "已重新排队 ${tasks.size} 话"
+        }
+    }
+
+    fun batchPause(ids: Set<String>) {
+        val tasks = tasksOf(ids)
+        if (tasks.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { downloadManager.pauseTasks(tasks) }
+            _message.value = "已暂停 ${tasks.size} 话"
+        }
+    }
+
+    fun batchCancel(ids: Set<String>) {
+        val tasks = tasksOf(ids)
+        if (tasks.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { downloadManager.cancelTasks(tasks) }
+            _message.value = "已取消 ${tasks.size} 话（已下载分片已清空）"
+        }
+    }
+
+    fun batchDelete(ids: Set<String>) {
+        val tasks = tasksOf(ids)
+        if (tasks.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { downloadManager.deleteTasks(tasks) }
+            _message.value = "已删除 ${tasks.size} 话"
+        }
     }
 
     fun retryAllFailed() {
@@ -546,6 +589,10 @@ fun DownloadScreen(
     var exportTarget by remember { mutableStateOf<DownloadWorkGroup?>(null) }
     var showSearch by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
+    // 批量选择：跨作品、跨章节都能选
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val allTaskIds = remember(groups) { groups.flatMap { it.tasks }.map { it.taskId }.toSet() }
 
     LaunchedEffect(message) {
         message?.let {
@@ -590,6 +637,52 @@ fun DownloadScreen(
     val totalFailed = groups.sumOf { it.failedCount }
 
     Scaffold(
+        bottomBar = {
+            if (selectionMode) {
+                Surface(tonalElevation = 3.dp) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text(
+                            text = if (selectedIds.isEmpty()) "点选作品或章节后可批量操作" else "已选 ${selectedIds.size} 话",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    selectedIds = if (selectedIds.size == allTaskIds.size) {
+                                        emptySet()
+                                    } else {
+                                        allTaskIds
+                                    }
+                                },
+                            ) { Text(if (selectedIds.size == allTaskIds.size) "全不选" else "全选") }
+                            Spacer(Modifier.weight(1f))
+                            TextButton(
+                                onClick = { viewModel.batchResume(selectedIds) },
+                                enabled = selectedIds.isNotEmpty(),
+                            ) { Text("下载") }
+                            TextButton(
+                                onClick = { viewModel.batchPause(selectedIds) },
+                                enabled = selectedIds.isNotEmpty(),
+                            ) { Text("暂停") }
+                            TextButton(
+                                onClick = { viewModel.batchCancel(selectedIds) },
+                                enabled = selectedIds.isNotEmpty(),
+                            ) { Text("取消") }
+                            TextButton(
+                                onClick = { viewModel.batchDelete(selectedIds) },
+                                enabled = selectedIds.isNotEmpty(),
+                            ) {
+                                Text("删除", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        },
         topBar = {
             TopAppBar(
                 navigationIcon = {
@@ -613,6 +706,18 @@ fun DownloadScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            selectionMode = !selectionMode
+                            if (!selectionMode) selectedIds = emptySet()
+                        },
+                        enabled = groups.isNotEmpty(),
+                    ) {
+                        Icon(
+                            if (selectionMode) Icons.Rounded.Close else Icons.Rounded.Checklist,
+                            contentDescription = if (selectionMode) "退出选择" else "批量选择",
+                        )
+                    }
                     IconButton(
                         onClick = {
                             showSearch = !showSearch
@@ -806,6 +911,23 @@ fun DownloadScreen(
                         onDeleteGroup = { groupPendingDelete = group },
                         onExport = { exportTarget = group },
                         onOpenReader = onOpenReader,
+                        selectionMode = selectionMode,
+                        selectedIds = selectedIds,
+                        onToggleGroup = {
+                            val ids = group.tasks.map { it.taskId }.toSet()
+                            selectedIds = if (ids.all { it in selectedIds }) {
+                                selectedIds - ids
+                            } else {
+                                selectedIds + ids
+                            }
+                        },
+                        onToggleTask = { task ->
+                            selectedIds = if (task.taskId in selectedIds) {
+                                selectedIds - task.taskId
+                            } else {
+                                selectedIds + task.taskId
+                            }
+                        },
                     )
                 }
                 }
@@ -925,6 +1047,10 @@ private fun DownloadGroupCard(
     onDeleteGroup: () -> Unit,
     onExport: () -> Unit,
     onOpenReader: (ContentType, String, String, String, String) -> Unit,
+    selectionMode: Boolean = false,
+    selectedIds: Set<String> = emptySet(),
+    onToggleGroup: () -> Unit = {},
+    onToggleTask: (DownloadTaskEntity) -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -934,16 +1060,24 @@ private fun DownloadGroupCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onToggle)
+                .clickable(onClick = if (selectionMode) onToggleGroup else onToggle)
                 .padding(start = 10.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = if (expanded) "收起" else "展开",
-                modifier = Modifier.rotate(if (expanded) 90f else 0f),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (selectionMode) {
+                val ids = group.tasks.map { it.taskId }
+                Checkbox(
+                    checked = ids.isNotEmpty() && ids.all { it in selectedIds },
+                    onCheckedChange = { onToggleGroup() },
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = if (expanded) "收起" else "展开",
+                    modifier = Modifier.rotate(if (expanded) 90f else 0f),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Spacer(Modifier.width(4.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -993,6 +1127,9 @@ private fun DownloadGroupCard(
                 DownloadChapterRow(
                     task = task,
                     contentType = group.contentType,
+                    selectionMode = selectionMode,
+                    selected = task.taskId in selectedIds,
+                    onToggleSelect = { onToggleTask(task) },
                     onRetry = { onRetry(task) },
                     onDelete = { onDeleteTask(task) },
                     onOpenReader = {
@@ -1012,14 +1149,21 @@ private fun DownloadChapterRow(
     onRetry: () -> Unit,
     onDelete: () -> Unit,
     onOpenReader: () -> Unit,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
 ) {
     val failed = task.status == "FAILED" || task.status == "PAUSED"
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (selectionMode) Modifier.clickable(onClick = onToggleSelect) else Modifier)
             .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selectionMode) {
+            Checkbox(checked = selected, onCheckedChange = { onToggleSelect() })
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = task.chapterName,

@@ -13,6 +13,7 @@ import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.datastore.ThemeMode
 import com.purecopy.reader.core.ui.LocalEinkMode
 import com.purecopy.reader.core.ui.theme.PureCopyTheme
+import com.purecopy.reader.feature.download.DownloadScheduler
 import com.purecopy.reader.feature.main.PureCopyRoot
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -28,6 +29,36 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var appPreferences: AppPreferencesRepository
+
+    @Inject
+    lateinit var downloadScheduler: DownloadScheduler
+
+    /**
+     * 音量键翻页：当前页面有翻页条时（首页/书架/分类/排行/搜索/详情/目录）由它接管，
+     * 没有就照常调音量。阅读器自己处理音量键，不走这里。
+     */
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                android.view.KeyEvent.KEYCODE_VOLUME_DOWN ->
+                    if (com.purecopy.reader.core.ui.EinkPagerKeyRouter.dispatch(forward = true)) return true
+                android.view.KeyEvent.KEYCODE_VOLUME_UP ->
+                    if (com.purecopy.reader.core.ui.EinkPagerKeyRouter.dispatch(forward = false)) return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // 前台：下载窗口收窄，把带宽让给浏览与阅读
+        downloadScheduler.setForeground(true)
+    }
+
+    override fun onStop() {
+        downloadScheduler.setForeground(false)
+        super.onStop()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

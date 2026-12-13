@@ -59,3 +59,15 @@ val MIGRATION_2_3 = object : Migration(2, 3) {
         )
     }
 }
+
+/**
+ * v4：给书架 / 文件夹 / 历史加墓碑字段 `deletedAt`。
+ * 只加列、不动数据；老版本的行默认 0（未删除），跨设备合并靠它判断「这条是被删掉的」。
+ */
+val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE bookshelf_items ADD COLUMN deletedAt INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE bookshelf_folders ADD COLUMN deletedAt INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE reading_history ADD COLUMN deletedAt INTEGER NOT NULL DEFAULT 0")
+    }
+}

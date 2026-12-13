@@ -178,6 +178,10 @@ class ProfileViewModel @Inject constructor(
         viewModelScope.launch { prefs.updateEinkMode(enabled) }
     }
 
+    fun setDownloadParallelism(value: Int) {
+        viewModelScope.launch { prefs.updateDownloadParallelism(value) }
+    }
+
     fun setT2S(global: Boolean, novel: Boolean) {
         viewModelScope.launch {
             prefs.updateT2S(global, novel)
@@ -292,6 +296,26 @@ fun ProfileScreen(
                     leadingContent = { Icon(Icons.Rounded.Download, contentDescription = null) },
                     modifier = Modifier.clickable(onClick = onOpenDownloads),
                 )
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    Text("下载并发数", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "同时下载的章节数（默认 8）。开太大容易失败，也会挤占浏览时的网络；" +
+                            "浏览时自动压到 2 路，下载排在后面。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(2, 4, 6, 8, 12, 16).forEach { value ->
+                            FilterChip(
+                                selected = settings.downloadParallelism == value,
+                                onClick = { viewModel.setDownloadParallelism(value) },
+                                label = { Text("$value") },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
                 ListItem(
                     headlineContent = { Text("网络工具箱") },
                     supportingContent = { Text("当前节点：${settings.apiHost} · ${settings.proxyMode.label}") },

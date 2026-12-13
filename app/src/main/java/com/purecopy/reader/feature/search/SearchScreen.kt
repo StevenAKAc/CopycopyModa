@@ -30,12 +30,16 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -214,6 +218,9 @@ fun SearchScreen(
     viewModel: SearchViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val einkMode = com.purecopy.reader.core.ui.LocalEinkMode.current
+    // 绑在「搜索条件」上而不是结果列表上：补拉下一页后列表换了实例，页码不能跟着归零
+    var einkPage by rememberSaveable(state.query, state.contentType, state.exactMatch) { mutableStateOf(0) }
     val keyboard = LocalSoftwareKeyboardController.current
     val gridState = rememberLazyGridState()
 
@@ -323,6 +330,24 @@ fun SearchScreen(
                     ErrorRetryView(message = state.error!!, onRetry = viewModel::submitSearch)
                 }
                 state.items.isEmpty() -> EmptyStateView("没有找到相关作品", "试试换个关键词或繁体/简体写法")
+                einkMode -> {
+                    // 墨水屏：搜索结果整页翻，翻到最后一页再补拉
+                    com.purecopy.reader.core.ui.EinkPagedGrid(
+                        itemCount = state.items.size,
+                        page = einkPage,
+                        onPageChange = { einkPage = it },
+                        onLastPage = {
+                            if (state.hasMore && !state.isLoadingMore) viewModel.loadMore()
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    ) { index ->
+                        val work = state.items.getOrNull(index) ?: return@EinkPagedGrid
+                        WorkGridCard(
+                            work = work,
+                            onClick = { onOpenDetail(work.contentType, work.pathWord) },
+                        )
+                    }
+                }
                 else -> {
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(minSize = 94.dp),

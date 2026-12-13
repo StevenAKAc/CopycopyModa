@@ -77,6 +77,7 @@ class DownloadManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val dao: DownloadTaskDao,
     private val libraryRepository: LibraryRepository,
+    private val scheduler: DownloadScheduler,
 ) {
     fun observeAll(): Flow<List<DownloadTaskEntity>> = dao.observeAll()
 
@@ -128,9 +129,8 @@ class DownloadManager @Inject constructor(
         }
         if (pending.isEmpty()) return
         dao.upsertAll(pending)
-        pending.forEach { task ->
-            wm.enqueueUniqueWork(task.taskId, ExistingWorkPolicy.REPLACE, buildRequest(task.taskId))
-        }
+        // 不再逐个塞 WorkManager：由调度器按「当前可并行数」一批批放行
+        scheduler.pump()
     }
 
     /**
@@ -155,11 +155,7 @@ class DownloadManager @Inject constructor(
 
     suspend fun retryTask(task: DownloadTaskEntity) {
         dao.upsert(task.copy(status = "QUEUED", errorMessage = "", updatedAt = System.currentTimeMillis()))
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            task.taskId,
-            ExistingWorkPolicy.REPLACE,
-            buildRequest(task.taskId),
-        )
+        scheduler.pump()
     }
 
     /**
@@ -169,11 +165,10 @@ class DownloadManager @Inject constructor(
     suspend fun retryAllFailed(): Int {
         val failed = dao.getFailed()
         if (failed.isEmpty()) return 0
-        val wm = WorkManager.getInstance(context)
         failed.forEach { task ->
             dao.upsert(task.copy(status = "QUEUED", errorMessage = "", updatedAt = System.currentTimeMillis()))
-            wm.enqueueUniqueWork(task.taskId, ExistingWorkPolicy.REPLACE, buildRequest(task.taskId))
         }
+        scheduler.pump()
         return failed.size
     }
 
@@ -202,11 +197,79 @@ class DownloadManager @Inject constructor(
         }
     }
 
+    // ---- 批量操作（下载管理里多选后调用）----
+
+    /** 暂停：停下并保留已下载的分片，之后可以继续。 */
+    suspend fun pauseTasks(tasks: List<DownloadTaskEntity>) {
+        if (tasks.isEmpty()) return
+        val wm = WorkManager.getInstance(context)
+        val now = System.currentTimeMillis()
+        tasks.filter { it.status != DownloadScheduler.STATUS_COMPLETED }.forEach { task ->
+            wm.cancelUniqueWork(task.taskId)
+            dao.upsert(task.copy(status = DownloadScheduler.STATUS_PAUSED, updatedAt = now))
+        }
+        scheduler.pump()
+    }
+
+    /** 取消：停下并清掉已下载的分片（任务记录保留，下次从头下）。 */
+    suspend fun cancelTasks(tasks: List<DownloadTaskEntity>) {
+        if (tasks.isEmpty()) return
+        val wm = WorkManager.getInstance(context)
+        val now = System.currentTimeMillis()
+        tasks.filter { it.status != DownloadScheduler.STATUS_COMPLETED }.forEach { task ->
+            wm.cancelUniqueWork(task.taskId)
+            if (task.localDir.isNotBlank()) {
+                runCatching { File(task.localDir).deleteRecursively() }
+            }
+            dao.upsert(
+                task.copy(
+                    status = DownloadScheduler.STATUS_PAUSED,
+                    downloadedCount = 0,
+                    updatedAt = now,
+                ),
+            )
+        }
+        scheduler.pump()
+    }
+
+    /** 继续 / 重新排队：把选中的（未完成的）任务放回队列。 */
+    suspend fun resumeTasks(tasks: List<DownloadTaskEntity>) {
+        if (tasks.isEmpty()) return
+        val now = System.currentTimeMillis()
+        tasks.filter { it.status != DownloadScheduler.STATUS_COMPLETED }.forEach { task ->
+            dao.upsert(
+                task.copy(
+                    status = DownloadScheduler.STATUS_QUEUED,
+                    errorMessage = "",
+                    updatedAt = now,
+                ),
+            )
+        }
+        scheduler.pump()
+    }
+
+    /** 删除：停掉任务并删记录与文件。 */
+    suspend fun deleteTasks(tasks: List<DownloadTaskEntity>) {
+        if (tasks.isEmpty()) return
+        val wm = WorkManager.getInstance(context)
+        tasks.forEach { task ->
+            wm.cancelUniqueWork(task.taskId)
+            if (task.localDir.isNotBlank()) {
+                runCatching { File(task.localDir).deleteRecursively() }
+            }
+            dao.deleteById(task.taskId)
+        }
+        scheduler.pump()
+    }
+
+    fun parallelism(): Int = scheduler.parallelism()
+
     suspend fun clearAllDownloads() {
         WorkManager.getInstance(context).cancelAllWork()
         runCatching { libraryRepository.getDownloadRootDir().deleteRecursively() }
         libraryRepository.getDownloadRootDir().mkdirs()
         dao.clearAll()
+        scheduler.pump()
     }
 
     suspend fun computeTotalStorageBytes(): Long = withContext(Dispatchers.IO) {
@@ -258,6 +321,7 @@ class ChapterDownloadWorker @AssistedInject constructor(
     private val dao: DownloadTaskDao,
     private val source: ContentSource,
     private val clientManager: NetworkClientManager,
+    private val scheduler: DownloadScheduler,
 ) : CoroutineWorker(appContext, params) {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -265,6 +329,11 @@ class ChapterDownloadWorker @AssistedInject constructor(
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val taskId = inputData.getString("taskId") ?: return@withContext Result.failure()
         val task = dao.getById(taskId) ?: return@withContext Result.success()
+        // 被暂停/取消的任务：直接退出，不当作失败
+        if (task.status == DownloadScheduler.STATUS_PAUSED) {
+            scheduler.pump()
+            return@withContext Result.success()
+        }
 
         val dir = File(task.localDir).apply { mkdirs() }
         dao.upsert(task.copy(status = "DOWNLOADING", errorMessage = "", updatedAt = System.currentTimeMillis()))
@@ -284,6 +353,8 @@ class ChapterDownloadWorker @AssistedInject constructor(
                     updatedAt = System.currentTimeMillis(),
                 )
             )
+            // 一话下完立刻放行下一话，队列自己往前走
+            scheduler.pump()
             return@withContext Result.success()
         }.onFailure { err ->
             val fresh = dao.getById(taskId) ?: task
@@ -294,6 +365,7 @@ class ChapterDownloadWorker @AssistedInject constructor(
                     updatedAt = System.currentTimeMillis(),
                 )
             )
+            scheduler.pump()
             return@withContext Result.failure()
         }
         Result.success()
@@ -307,6 +379,8 @@ class ChapterDownloadWorker @AssistedInject constructor(
         val savedPages = content.pages.mapIndexed { idx, page ->
             val outFile = File(dir, "page_${page.index}.img")
             if (!outFile.exists() || outFile.length() == 0L) {
+                // 前台浏览时每页之间让一点带宽出去
+                scheduler.paceBetweenPages()
                 downloadUrlToFile(page.imageUrl, outFile)
             }
             // Progress is written at most every [PROGRESS_STEP] pages: the old code hit

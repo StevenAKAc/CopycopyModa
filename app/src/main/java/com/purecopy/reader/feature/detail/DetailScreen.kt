@@ -507,6 +507,8 @@ fun DetailScreen(
     var chapterPage by remember(displayedChapters) { mutableIntStateOf(0) }
     var einkPageSize by remember { mutableIntStateOf(12) }
     var headerHeightPx by remember { mutableFloatStateOf(0f) }
+    // 章节按钮的实测高度：字号/系统字体缩放会让它比估算值高，按实测算行数才不会裁掉最后一行
+    var chapterRowPx by remember { mutableFloatStateOf(0f) }
     val einkPageCount = ((displayedChapters.size + einkPageSize - 1) / einkPageSize).coerceAtLeast(1)
     val safeChapterPage = chapterPage.coerceIn(0, einkPageCount - 1)
 
@@ -646,8 +648,11 @@ fun DetailScreen(
                 // 这样章节按钮正好铺满整块区域，不留下半屏空白
                 val headerDp = headerHeightPx / density.density
                 val columns = ((maxWidth.value + 8f) / (104f + 8f)).toInt().coerceAtLeast(2)
-                val rows = ((maxHeight.value - headerDp - 8f) / (50f + 8f))
-                    .toInt().coerceIn(1, 10)
+                val gap = 8f
+                // 网格上下各有 16dp 内边距；再留 6dp 安全余量，宁可少放一行也不让最后一行被裁
+                val rowDp = if (chapterRowPx > 0f) chapterRowPx / density.density else 56f
+                val usable = maxHeight.value - headerDp - 32f - 6f
+                val rows = ((usable + gap) / (rowDp + gap)).toInt().coerceIn(1, 10)
                 val pageSize = (columns * rows).coerceAtLeast(1)
                 if (pageSize != einkPageSize) einkPageSize = pageSize
                 val pageCount = ((displayedChapters.size + pageSize - 1) / pageSize).coerceAtLeast(1)
@@ -968,6 +973,11 @@ fun DetailScreen(
                                 derivedStateOf { chapter.id == state.lastReadChapterId }
                             }
                             OutlinedCard(
+                                modifier = Modifier.onGloballyPositioned {
+                                    if (chapterRowPx == 0f && it.size.height > 0) {
+                                        chapterRowPx = it.size.height.toFloat()
+                                    }
+                                },
                                 onClick = {
                                     if (state.downloadMode) {
                                         viewModel.toggleChapterSelection(chapter.id)

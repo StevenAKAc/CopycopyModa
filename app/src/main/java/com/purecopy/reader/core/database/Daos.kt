@@ -14,22 +14,27 @@ interface BookshelfDao {
      * Keeping the query order stable means a "check updates" refresh can never
      * reshuffle the shelf behind the user's back.
      */
-    @Query("SELECT * FROM bookshelf_items ORDER BY addedAt DESC")
+    @Query("SELECT * FROM bookshelf_items WHERE deletedAt = 0 ORDER BY addedAt DESC")
     fun observeAll(): Flow<List<BookshelfEntity>>
 
-    @Query("SELECT * FROM bookshelf_items WHERE contentType = :contentType ORDER BY addedAt DESC")
+    @Query("SELECT * FROM bookshelf_items WHERE contentType = :contentType AND deletedAt = 0 ORDER BY addedAt DESC")
     fun observeByType(contentType: String): Flow<List<BookshelfEntity>>
 
-    @Query("SELECT * FROM bookshelf_items")
+    /** UI 用：不含墓碑。 */
+    @Query("SELECT * FROM bookshelf_items WHERE deletedAt = 0")
     suspend fun getAll(): List<BookshelfEntity>
 
+    /** 备份/合并用：含墓碑，否则删除动作没法跨设备传播。 */
+    @Query("SELECT * FROM bookshelf_items")
+    suspend fun getAllWithDeleted(): List<BookshelfEntity>
+
     @Query(
-        "SELECT * FROM bookshelf_items WHERE sourceId = :sourceId AND contentType = :contentType AND pathWord = :pathWord LIMIT 1"
+        "SELECT * FROM bookshelf_items WHERE sourceId = :sourceId AND contentType = :contentType AND pathWord = :pathWord AND deletedAt = 0 LIMIT 1"
     )
     suspend fun getItem(sourceId: String, contentType: String, pathWord: String): BookshelfEntity?
 
     @Query(
-        "SELECT EXISTS(SELECT 1 FROM bookshelf_items WHERE sourceId = :sourceId AND contentType = :contentType AND pathWord = :pathWord)"
+        "SELECT EXISTS(SELECT 1 FROM bookshelf_items WHERE sourceId = :sourceId AND contentType = :contentType AND pathWord = :pathWord AND deletedAt = 0)"
     )
     fun observeIsCollected(sourceId: String, contentType: String, pathWord: String): Flow<Boolean>
 
@@ -39,10 +44,22 @@ interface BookshelfDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(items: List<BookshelfEntity>)
 
+    /**
+     * 软删除：打墓碑而不是删行。跨设备合并时「这边删了」才能压过那边的旧数据，
+     * 否则下一次合并会把书又捡回来。
+     */
     @Query(
-        "DELETE FROM bookshelf_items WHERE sourceId = :sourceId AND contentType = :contentType AND pathWord = :pathWord"
+        """
+        UPDATE bookshelf_items SET deletedAt = :at, updatedAt = :at
+        WHERE sourceId = :sourceId AND contentType = :contentType AND pathWord = :pathWord
+        """
     )
-    suspend fun delete(sourceId: String, contentType: String, pathWord: String)
+    suspend fun markDeleted(
+        sourceId: String,
+        contentType: String,
+        pathWord: String,
+        at: Long = System.currentTimeMillis(),
+    )
 
     @Query(
         """
@@ -100,27 +117,31 @@ interface BookshelfDao {
     @Query("UPDATE bookshelf_items SET folderId = '' WHERE folderId = :folderId")
     suspend fun clearFolder(folderId: String)
 
-    @Query("SELECT COUNT(*) FROM bookshelf_items WHERE folderId = :folderId")
+    @Query("SELECT COUNT(*) FROM bookshelf_items WHERE folderId = :folderId AND deletedAt = 0")
     suspend fun countInFolder(folderId: String): Int
 }
 
 @Dao
 interface BookshelfFolderDao {
-    @Query("SELECT * FROM bookshelf_folders WHERE contentType = :contentType ORDER BY sortOrder ASC, createdAt ASC")
+    @Query("SELECT * FROM bookshelf_folders WHERE contentType = :contentType AND deletedAt = 0 ORDER BY sortOrder ASC, createdAt ASC")
     fun observeByType(contentType: String): Flow<List<BookshelfFolderEntity>>
 
-    @Query("SELECT * FROM bookshelf_folders WHERE contentType = :contentType ORDER BY sortOrder ASC, createdAt ASC")
+    @Query("SELECT * FROM bookshelf_folders WHERE contentType = :contentType AND deletedAt = 0 ORDER BY sortOrder ASC, createdAt ASC")
     suspend fun getByType(contentType: String): List<BookshelfFolderEntity>
 
-    /** 备份用：取全部文件夹（含两种内容类型）。 */
-    @Query("SELECT * FROM bookshelf_folders ORDER BY sortOrder ASC, createdAt ASC")
+    /** UI 用：不含墓碑。 */
+    @Query("SELECT * FROM bookshelf_folders WHERE deletedAt = 0 ORDER BY sortOrder ASC, createdAt ASC")
     suspend fun getAll(): List<BookshelfFolderEntity>
+
+    /** 备份/合并用：含墓碑。 */
+    @Query("SELECT * FROM bookshelf_folders ORDER BY sortOrder ASC, createdAt ASC")
+    suspend fun getAllWithDeleted(): List<BookshelfFolderEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(folder: BookshelfFolderEntity)
 
-    @Query("DELETE FROM bookshelf_folders WHERE id = :id")
-    suspend fun deleteById(id: String)
+    @Query("UPDATE bookshelf_folders SET deletedAt = :at WHERE id = :id")
+    suspend fun markDeleted(id: String, at: Long = System.currentTimeMillis())
 
     @Query("UPDATE bookshelf_folders SET name = :name WHERE id = :id")
     suspend fun rename(id: String, name: String)
@@ -128,17 +149,21 @@ interface BookshelfFolderDao {
 
 @Dao
 interface ReadingHistoryDao {
-    @Query("SELECT * FROM reading_history ORDER BY readAt DESC LIMIT 200")
+    @Query("SELECT * FROM reading_history WHERE deletedAt = 0 ORDER BY readAt DESC LIMIT 200")
     fun observeAll(): Flow<List<ReadingHistoryEntity>>
 
-    @Query("SELECT * FROM reading_history WHERE contentType = :contentType ORDER BY readAt DESC LIMIT 200")
+    @Query("SELECT * FROM reading_history WHERE contentType = :contentType AND deletedAt = 0 ORDER BY readAt DESC LIMIT 200")
     fun observeByType(contentType: String): Flow<List<ReadingHistoryEntity>>
 
-    @Query("SELECT * FROM reading_history")
+    @Query("SELECT * FROM reading_history WHERE deletedAt = 0")
     suspend fun getAll(): List<ReadingHistoryEntity>
 
+    /** 备份/合并用：含墓碑。 */
+    @Query("SELECT * FROM reading_history")
+    suspend fun getAllWithDeleted(): List<ReadingHistoryEntity>
+
     @Query(
-        "SELECT * FROM reading_history WHERE sourceId = :sourceId AND contentType = :contentType AND pathWord = :pathWord LIMIT 1"
+        "SELECT * FROM reading_history WHERE sourceId = :sourceId AND contentType = :contentType AND pathWord = :pathWord AND deletedAt = 0 LIMIT 1"
     )
     suspend fun getOne(sourceId: String, contentType: String, pathWord: String): ReadingHistoryEntity?
 
@@ -148,11 +173,21 @@ interface ReadingHistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(items: List<ReadingHistoryEntity>)
 
-    @Query("DELETE FROM reading_history WHERE sourceId = :sourceId AND contentType = :contentType AND pathWord = :pathWord")
-    suspend fun deleteOne(sourceId: String, contentType: String, pathWord: String)
+    @Query(
+        """
+        UPDATE reading_history SET deletedAt = :at
+        WHERE sourceId = :sourceId AND contentType = :contentType AND pathWord = :pathWord
+        """
+    )
+    suspend fun markDeleted(
+        sourceId: String,
+        contentType: String,
+        pathWord: String,
+        at: Long = System.currentTimeMillis(),
+    )
 
-    @Query("DELETE FROM reading_history")
-    suspend fun clearAll()
+    @Query("UPDATE reading_history SET deletedAt = :at WHERE deletedAt = 0")
+    suspend fun clearAll(at: Long = System.currentTimeMillis())
 }
 
 @Dao
@@ -171,6 +206,16 @@ interface DownloadTaskDao {
 
     @Query("SELECT * FROM download_tasks WHERE status IN ('FAILED', 'PAUSED') ORDER BY createdAt ASC")
     suspend fun getFailed(): List<DownloadTaskEntity>
+
+    /** 排队中的任务，按入队顺序取前 N 个：并发窗口就是靠它一批批放行。 */
+    @Query("SELECT * FROM download_tasks WHERE status = 'QUEUED' ORDER BY createdAt ASC LIMIT :limit")
+    suspend fun getQueued(limit: Int): List<DownloadTaskEntity>
+
+    @Query("SELECT COUNT(*) FROM download_tasks WHERE status = :status")
+    suspend fun countByStatus(status: String): Int
+
+    @Query("SELECT * FROM download_tasks WHERE taskId IN (:ids)")
+    suspend fun getByIds(ids: List<String>): List<DownloadTaskEntity>
 
     @Query("SELECT * FROM download_tasks WHERE localDir = :dir LIMIT 1")
     suspend fun getByDir(dir: String): DownloadTaskEntity?
