@@ -230,6 +230,7 @@ class NovelReaderViewModel @Inject constructor(
         paragraphSpacingDp: Float = settings.value.novelParagraphSpacingDp,
         horizontalPaddingDp: Float = settings.value.novelHorizontalPaddingDp,
         useSerifFont: Boolean = settings.value.novelUseSerifFont,
+        fontWeight: Int = settings.value.novelFontWeight,
         convertT2S: Boolean = settings.value.novelConvertT2S,
         customFontPath: String = settings.value.novelCustomFontPath,
         volumeKeyTurn: Boolean = settings.value.novelVolumeKeyTurn,
@@ -243,6 +244,7 @@ class NovelReaderViewModel @Inject constructor(
                 paragraphSpacingDp = paragraphSpacingDp,
                 horizontalPaddingDp = horizontalPaddingDp,
                 useSerifFont = useSerifFont,
+                fontWeight = fontWeight,
                 convertT2S = convertT2S,
                 customFontPath = customFontPath,
                 volumeKeyTurn = volumeKeyTurn,
@@ -531,6 +533,7 @@ fun NovelReaderScreen(
                                     fontFamily = fontFamily,
                                     fontSizeSp = settings.novelFontSizeSp,
                                     lineHeightMultiplier = settings.novelLineHeightMultiplier,
+                                    fontWeight = settings.novelFontWeight,
                                     onZoomImage = { zoomedIllustration = it },
                                 )
                             }
@@ -616,6 +619,7 @@ fun NovelReaderScreen(
                                             fontFamily = fontFamily,
                                             fontSizeSp = settings.novelFontSizeSp,
                                             lineHeightMultiplier = settings.novelLineHeightMultiplier,
+                                            fontWeight = settings.novelFontWeight,
                                             onZoomImage = { zoomedIllustration = it },
                                         )
                                     }
@@ -873,6 +877,23 @@ fun NovelReaderScreen(
                     )
                 }
 
+                // Font weight
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("字重", modifier = Modifier.width(84.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(300 to "细", 400 to "常规", 600 to "中粗", 700 to "加粗").forEach { (w, label) ->
+                            FilterChip(
+                                selected = settings.novelFontWeight == w,
+                                onClick = { viewModel.updateNovelSettings(fontWeight = w) },
+                                label = { Text(label, fontWeight = FontWeight(w)) },
+                            )
+                        }
+                    }
+                }
+
                 // Line height
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("行距 ${String.format("%.2f", settings.novelLineHeightMultiplier)}", modifier = Modifier.width(84.dp))
@@ -949,8 +970,10 @@ private fun NovelBlockView(
     fontFamily: FontFamily,
     fontSizeSp: Float,
     lineHeightMultiplier: Float,
+    fontWeight: Int = 400,
     onZoomImage: (Any) -> Unit,
 ) {
+    val bodyWeight = FontWeight(fontWeight.coerceIn(200, 900))
     when (block) {
         is NovelBlock.Heading -> {
             Text(
@@ -970,6 +993,7 @@ private fun NovelBlockView(
                 fontFamily = fontFamily,
                 fontSize = fontSizeSp.sp,
                 lineHeight = (fontSizeSp * lineHeightMultiplier).sp,
+                fontWeight = bodyWeight,
             )
         }
         is NovelBlock.Illustration -> {

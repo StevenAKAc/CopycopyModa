@@ -64,14 +64,36 @@ fun ContentTypeSegmentedBar(
         ContentType.MANGA to "漫画",
         ContentType.NOVEL to "轻小说",
     )
+    val eink = com.purecopy.reader.core.ui.LocalEinkMode.current
     SingleChoiceSegmentedButtonRow(modifier = modifier.width(172.dp)) {
         options.forEachIndexed { index, (type, label) ->
+            val isSelected = selected == type
             SegmentedButton(
-                selected = selected == type,
+                selected = isSelected,
                 onClick = { onSelect(type) },
                 shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                // 墨水屏：选中项反白（黑底白字），未选中白底黑框——灰阶下也能一眼分辨
+                colors = if (eink) {
+                    SegmentedButtonDefaults.colors(
+                        activeContainerColor = Color.Black,
+                        activeContentColor = Color.White,
+                        activeBorderColor = Color.Black,
+                        inactiveContainerColor = Color.White,
+                        inactiveContentColor = Color.Black,
+                        inactiveBorderColor = Color(0xFF6B6B6B),
+                    )
+                } else {
+                    SegmentedButtonDefaults.colors()
+                },
                 icon = {},
-                label = { Text(label, maxLines = 1, softWrap = false) },
+                label = {
+                    Text(
+                        label,
+                        maxLines = 1,
+                        softWrap = false,
+                        fontWeight = if (eink && isSelected) FontWeight.Bold else FontWeight.Normal,
+                    )
+                },
             )
         }
     }

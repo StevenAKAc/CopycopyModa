@@ -48,6 +48,8 @@ data class BackupPreferencesSnapshot(
     val novelParagraphSpacingDp: Float = 12f,
     val novelHorizontalPaddingDp: Float = 20f,
     val novelUseSerifFont: Boolean = false,
+    /** 正文字重：老备份没有这个字段，默认 400（常规） */
+    val novelFontWeight: Int = 400,
     val novelVolumeKeyTurn: Boolean = true,
     // 书架排序（Fork 新增：顺序与「只看有更新」）
     val bookshelfSort: String = "TIME",
@@ -120,6 +122,7 @@ class BackupManager @Inject constructor(
                 novelParagraphSpacingDp = settings.novelParagraphSpacingDp,
                 novelHorizontalPaddingDp = settings.novelHorizontalPaddingDp,
                 novelUseSerifFont = settings.novelUseSerifFont,
+                novelFontWeight = settings.novelFontWeight,
                 novelVolumeKeyTurn = settings.novelVolumeKeyTurn,
                 bookshelfSort = settings.bookshelfSort,
                 bookshelfSortAsc = settings.bookshelfSortAsc,
@@ -211,6 +214,7 @@ class BackupManager @Inject constructor(
             novelParagraphSpacingDp = p.novelParagraphSpacingDp,
             novelHorizontalPaddingDp = p.novelHorizontalPaddingDp,
             novelUseSerifFont = p.novelUseSerifFont,
+            novelFontWeight = p.novelFontWeight,
             novelVolumeKeyTurn = p.novelVolumeKeyTurn,
         )
         // 书架排序是 Fork 新增的偏好，旧备份里没有，失败也不该影响整体恢复
