@@ -42,9 +42,21 @@ import androidx.compose.ui.unit.dp
  */
 val LocalEinkMode = compositionLocalOf { false }
 
-/** 把彩色图压成灰度：墨水屏上彩色会变成脏灰，不如直接给黑白。 */
+/** 把彩色图压成灰度并适度抬对比：墨水屏上彩色会变成脏灰，纯灰又发闷。 */
 val EinkGrayscale: ColorFilter by lazy {
-    ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+    // 亮度取 0.299/0.587/0.114，再按 1.18 的对比度围绕 128 拉伸
+    val c = 1.18f
+    val t = 128f * (1f - c)
+    ColorFilter.colorMatrix(
+        ColorMatrix(
+            floatArrayOf(
+                c * 0.299f, c * 0.587f, c * 0.114f, 0f, t,
+                c * 0.299f, c * 0.587f, c * 0.114f, 0f, t,
+                c * 0.299f, c * 0.587f, c * 0.114f, 0f, t,
+                0f, 0f, 0f, 1f, 0f,
+            ),
+        ),
+    )
 }
 
 /**

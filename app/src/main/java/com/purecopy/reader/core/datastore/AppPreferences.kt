@@ -96,10 +96,10 @@ data class AppSettings(
     val novelHorizontalPaddingDp: Float = 20f,
     val novelUseSerifFont: Boolean = false,
     /**
-     * 正文字重（100–900，常用 300/400/600/700）。
-     * 墨水屏上没有抗锯齿的浓淡层次，偏粗一点更好读；普通屏也有人喜欢细一点。
+     * 正文字重：300 细 / 500 标准 / 800 加粗 / 950 特粗（与 NovelFonts.options 一致）。
+     * 跳过 700：部分厂商可变字体把 600/700 映射到同一字重，与 500 的差距会被压缩得看不清。
      */
-    val novelFontWeight: Int = 400,
+    val novelFontWeight: Int = 500,
     val novelCustomFontPath: String = "",
     val novelVolumeKeyTurn: Boolean = true,
     // Bookshelf
@@ -234,7 +234,7 @@ class AppPreferencesRepository @Inject constructor(
             novelParagraphSpacingDp = p[Keys.NOVEL_PARA_SPACING] ?: 12f,
             novelHorizontalPaddingDp = p[Keys.NOVEL_H_PADDING] ?: 20f,
             novelUseSerifFont = p[Keys.NOVEL_SERIF] ?: false,
-            novelFontWeight = (p[Keys.NOVEL_FONT_WEIGHT] ?: 400).coerceIn(200, 900),
+            novelFontWeight = normalizeFontWeight(p[Keys.NOVEL_FONT_WEIGHT] ?: 500),
             novelCustomFontPath = p[Keys.NOVEL_CUSTOM_FONT] ?: "",
             novelVolumeKeyTurn = p[Keys.NOVEL_VOL_KEY] ?: true,
             bookshelfSort = p[Keys.BOOKSHELF_SORT] ?: "TIME",
@@ -337,6 +337,13 @@ class AppPreferencesRepository @Inject constructor(
         }
     }
 
+    private fun normalizeFontWeight(raw: Int): Int = when {
+        raw <= 350 -> 300
+        raw < 600 -> 500
+        raw < 850 -> 800
+        else -> 950
+    }
+
     suspend fun updateNovelReader(
         pageMode: NovelPageMode,
         theme: NovelThemePreset,
@@ -358,7 +365,7 @@ class AppPreferencesRepository @Inject constructor(
             it[Keys.NOVEL_PARA_SPACING] = paragraphSpacingDp.coerceIn(4f, 32f)
             it[Keys.NOVEL_H_PADDING] = horizontalPaddingDp.coerceIn(8f, 40f)
             it[Keys.NOVEL_SERIF] = useSerifFont
-            fontWeight?.let { w -> it[Keys.NOVEL_FONT_WEIGHT] = w.coerceIn(200, 900) }
+            fontWeight?.let { w -> it[Keys.NOVEL_FONT_WEIGHT] = normalizeFontWeight(w) }
             it[Keys.T2S_NOVEL] = convertT2S
             it[Keys.NOVEL_CUSTOM_FONT] = customFontPath
             it[Keys.NOVEL_VOL_KEY] = volumeKeyTurn
@@ -435,7 +442,7 @@ class AppPreferencesRepository @Inject constructor(
         novelHorizontalPaddingDp: Float = 20f,
         novelUseSerifFont: Boolean = false,
         novelVolumeKeyTurn: Boolean = true,
-        novelFontWeight: Int = 400,
+        novelFontWeight: Int = 500,
     ) {
         context.dataStore.edit {
             it[Keys.THEME_MODE] = themeMode.name
@@ -455,7 +462,7 @@ class AppPreferencesRepository @Inject constructor(
             it[Keys.NOVEL_PARA_SPACING] = novelParagraphSpacingDp
             it[Keys.NOVEL_H_PADDING] = novelHorizontalPaddingDp
             it[Keys.NOVEL_SERIF] = novelUseSerifFont
-            it[Keys.NOVEL_FONT_WEIGHT] = novelFontWeight.coerceIn(200, 900)
+            it[Keys.NOVEL_FONT_WEIGHT] = normalizeFontWeight(novelFontWeight)
             it[Keys.NOVEL_VOL_KEY] = novelVolumeKeyTurn
         }
     }

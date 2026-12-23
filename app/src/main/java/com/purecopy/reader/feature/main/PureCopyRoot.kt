@@ -202,8 +202,8 @@ fun PureCopyRoot(einkMode: Boolean = false) {
                                         selectedIconColor = Color(0xFFFFFFFF),
                                         selectedTextColor = Color(0xFF000000),
                                         indicatorColor = Color(0xFF000000),
-                                        unselectedIconColor = Color(0xFF6B6B6B),
-                                        unselectedTextColor = Color(0xFF3C3C3C),
+                                        unselectedIconColor = Color(0xFF444444),
+                                        unselectedTextColor = Color(0xFF1A1A1A),
                                     )
                                 } else {
                                     NavigationBarItemDefaults.colors()

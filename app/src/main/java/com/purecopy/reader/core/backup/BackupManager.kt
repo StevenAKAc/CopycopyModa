@@ -49,7 +49,7 @@ data class BackupPreferencesSnapshot(
     val novelHorizontalPaddingDp: Float = 20f,
     val novelUseSerifFont: Boolean = false,
     /** 正文字重：老备份没有这个字段，默认 400（常规） */
-    val novelFontWeight: Int = 400,
+    val novelFontWeight: Int = 500,
     val novelVolumeKeyTurn: Boolean = true,
     // 书架排序（Fork 新增：顺序与「只看有更新」）
     val bookshelfSort: String = "TIME",

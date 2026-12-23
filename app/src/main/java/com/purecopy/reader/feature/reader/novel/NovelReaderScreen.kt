@@ -373,16 +373,25 @@ fun NovelReaderScreen(
         onDispose { viewModel.flushProgress() }
     }
 
-    val bgColor = Color(settings.novelTheme.backgroundHex)
-    val textColor = Color(settings.novelTheme.textHex)
-    val fontFamily = remember(settings.novelUseSerifFont, settings.novelCustomFontPath) {
-        val customFile = settings.novelCustomFontPath.takeIf { it.isNotBlank() }?.let { File(it) }
-        if (customFile != null && customFile.exists()) {
-            runCatching { FontFamily(Typeface.createFromFile(customFile)) }
-                .getOrDefault(if (settings.novelUseSerifFont) FontFamily.Serif else FontFamily.SansSerif)
-        } else {
-            if (settings.novelUseSerifFont) FontFamily.Serif else FontFamily.SansSerif
-        }
+    // 墨水屏：强制纯白底 + 纯黑字（预设里的 #1F2329 偏灰，灰度屏上发虚）
+    val einkReader = LocalEinkMode.current
+    val bgColor = if (einkReader) Color.White else Color(settings.novelTheme.backgroundHex)
+    val textColor = if (einkReader) Color.Black else Color(settings.novelTheme.textHex)
+    // 字重直接用命名家族构造 Typeface（见 NovelFonts），Compose 的 FontWeight 在 CJK 回退字体上不生效
+    val fontFamily = remember(settings.novelUseSerifFont, settings.novelCustomFontPath, settings.novelFontWeight) {
+        NovelFonts.family(
+            weight = settings.novelFontWeight,
+            useSerif = settings.novelUseSerifFont,
+            customFontPath = settings.novelCustomFontPath,
+        )
+    }
+    // 章节小标题始终比正文粗：FontFamily(Typeface) 不会响应 Compose 的 fontWeight，需单独构造粗档
+    val headingFontFamily = remember(settings.novelUseSerifFont, settings.novelCustomFontPath, settings.novelFontWeight) {
+        NovelFonts.family(
+            weight = maxOf(NovelFonts.normalize(settings.novelFontWeight), 800),
+            useSerif = settings.novelUseSerifFont,
+            customFontPath = settings.novelCustomFontPath,
+        )
     }
 
     val rawContent = state.content
@@ -531,9 +540,9 @@ fun NovelReaderScreen(
                                     block = block,
                                     textColor = textColor,
                                     fontFamily = fontFamily,
+                                    headingFontFamily = headingFontFamily,
                                     fontSizeSp = settings.novelFontSizeSp,
                                     lineHeightMultiplier = settings.novelLineHeightMultiplier,
-                                    fontWeight = settings.novelFontWeight,
                                     onZoomImage = { zoomedIllustration = it },
                                 )
                             }
@@ -617,9 +626,9 @@ fun NovelReaderScreen(
                                             block = block,
                                             textColor = textColor,
                                             fontFamily = fontFamily,
+                                            headingFontFamily = headingFontFamily,
                                             fontSizeSp = settings.novelFontSizeSp,
                                             lineHeightMultiplier = settings.novelLineHeightMultiplier,
-                                            fontWeight = settings.novelFontWeight,
                                             onZoomImage = { zoomedIllustration = it },
                                         )
                                     }
@@ -884,11 +893,17 @@ fun NovelReaderScreen(
                 ) {
                     Text("字重", modifier = Modifier.width(84.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(300 to "细", 400 to "常规", 600 to "中粗", 700 to "加粗").forEach { (w, label) ->
+                        val currentWeight = NovelFonts.normalize(settings.novelFontWeight)
+                        NovelFonts.options.forEach { opt ->
                             FilterChip(
-                                selected = settings.novelFontWeight == w,
-                                onClick = { viewModel.updateNovelSettings(fontWeight = w) },
-                                label = { Text(label, fontWeight = FontWeight(w)) },
+                                selected = currentWeight == opt.weight,
+                                onClick = { viewModel.updateNovelSettings(fontWeight = opt.weight) },
+                                label = {
+                                    Text(
+                                        opt.label,
+                                        fontFamily = NovelFonts.family(opt.weight, settings.novelUseSerifFont, settings.novelCustomFontPath),
+                                    )
+                                },
                             )
                         }
                     }
@@ -968,21 +983,19 @@ private fun NovelBlockView(
     block: NovelBlock,
     textColor: Color,
     fontFamily: FontFamily,
+    headingFontFamily: FontFamily,
     fontSizeSp: Float,
     lineHeightMultiplier: Float,
-    fontWeight: Int = 400,
     onZoomImage: (Any) -> Unit,
 ) {
-    val bodyWeight = FontWeight(fontWeight.coerceIn(200, 900))
     when (block) {
         is NovelBlock.Heading -> {
             Text(
                 text = block.title,
                 color = textColor,
-                fontFamily = fontFamily,
+                fontFamily = headingFontFamily,
                 fontSize = (fontSizeSp + 3f).sp,
                 lineHeight = ((fontSizeSp + 3f) * 1.4f).sp,
-                fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
             )
         }
@@ -993,7 +1006,6 @@ private fun NovelBlockView(
                 fontFamily = fontFamily,
                 fontSize = fontSizeSp.sp,
                 lineHeight = (fontSizeSp * lineHeightMultiplier).sp,
-                fontWeight = bodyWeight,
             )
         }
         is NovelBlock.Illustration -> {
