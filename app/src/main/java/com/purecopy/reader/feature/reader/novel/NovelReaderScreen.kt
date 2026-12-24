@@ -1,5 +1,6 @@
 package com.purecopy.reader.feature.reader.novel
 
+import android.content.Context
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.SystemClock
@@ -68,6 +69,7 @@ import androidx.compose.runtime.LaunchedEffect
 import com.purecopy.reader.core.ui.LocalEinkMode
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -111,12 +113,18 @@ import com.purecopy.reader.core.update.SilentUpdateScheduler
 import com.purecopy.reader.core.text.ChineseConverter
 import com.purecopy.reader.core.ui.components.EmptyStateView
 import com.purecopy.reader.core.ui.components.ErrorRetryView
-import com.purecopy.reader.core.ui.components.LoadingBox
+import com.purecopy.reader.core.ui.ReaderLoadingView
 import com.purecopy.reader.data.repository.LibraryRepository
 import com.purecopy.reader.domain.model.ContentType
 import com.purecopy.reader.domain.model.NovelBlock
 import com.purecopy.reader.domain.model.NovelChapterContent
+import com.purecopy.reader.feature.reader.ReaderInteractionGate
+import com.purecopy.reader.feature.reader.ReaderPrefetchPolicy
+import com.purecopy.reader.feature.reader.preloadNovelImages
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -142,6 +150,7 @@ data class NovelReaderUiState(
 
 @HiltViewModel
 class NovelReaderViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val libraryRepository: LibraryRepository,
     private val prefs: AppPreferencesRepository,
     private val detailCache: DetailCache,
@@ -172,17 +181,67 @@ class NovelReaderViewModel @Inject constructor(
     private var workTitle: String = ""
     private var workCover: String = ""
 
+    private var openJob: Job? = null
+    private var openGeneration: Int = 0
+
+    // 静默预取下一卷：到本卷末段时后台取好下一卷正文，翻到卷末可即时上屏
+    private var prefetchTargetId: String? = null
+    private var prefetchJob: Job? = null
+    private var prefetchedVolume: NovelChapterContent? = null
+    private var prefetchFailedId: String? = null
+
     fun openVolume(pathWord: String, volumeId: String, title: String, cover: String) {
         this.pathWord = pathWord
         this.workTitle = title
         this.workCover = cover
-        viewModelScope.launch {
+        openJob?.cancel()
+
+        // 预取命中：直接上屏，不再经过整屏空白加载态
+        val instant = prefetchedVolume?.takeIf { it.volumeId == volumeId }
+        if (instant != null) {
+            prefetchedVolume = null
+            if (prefetchTargetId == volumeId) prefetchTargetId = null
+            prefetchJob?.cancel()
+            prefetchJob = null
+            prefetchFailedId = null
+            openGeneration++
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    content = instant,
+                    charOffset = 0,
+                    error = null,
+                )
+            }
+            prefetchFailedId = null
+            persistProgress(instant, 0)
+            return
+        }
+
+        val gen = ++openGeneration
+        openJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
-            val history = libraryRepository.getHistoryItem(ContentType.NOVEL, pathWord)
+            val historyDeferred = async {
+                runCatching { libraryRepository.getHistoryItem(ContentType.NOVEL, pathWord) }.getOrNull()
+            }
+            // 若这一卷正在后台预取，等它结束后直接读内存缓存，避免重复下载与解析
+            if (prefetchTargetId == volumeId && prefetchJob?.isActive == true) {
+                runCatching { prefetchJob?.join() }
+            }
+            val volumeResult = runCatching {
+                libraryRepository.loadNovelVolumeOfflineFirst(pathWord, volumeId)
+            }
+            val history = historyDeferred.await()
+            if (gen != openGeneration) return@launch
             val resumeOffset = if (history?.chapterId == volumeId) history.position else 0
 
-            runCatching { libraryRepository.loadNovelVolumeOfflineFirst(pathWord, volumeId) }
+            volumeResult
                 .onSuccess { vol ->
+                    if (prefetchTargetId == volumeId) {
+                        prefetchTargetId = null
+                        prefetchedVolume = null
+                        prefetchJob = null
+                    }
                     _uiState.update {
                         it.copy(
                             isLoading = false,
@@ -191,6 +250,7 @@ class NovelReaderViewModel @Inject constructor(
                             error = null,
                         )
                     }
+                    prefetchFailedId = null
                     persistProgress(vol, resumeOffset)
                 }
                 .onFailure { err ->
@@ -201,6 +261,37 @@ class NovelReaderViewModel @Inject constructor(
                         )
                     }
                 }
+        }
+    }
+
+    /**
+     * 由阅读器按当前页位调用：翻到本卷倒数第 4 页起静默预取下一卷（阈值见 ReaderPrefetchPolicy）。
+     */
+    fun maybePrefetchNext(currentPage: Int, totalPages: Int) {
+        val cur = _uiState.value.content ?: return
+        if (!ReaderPrefetchPolicy.shouldPrefetchNovel(currentPage, totalPages)) return
+        val nextId = cur.nextVolumeId?.takeIf { it.isNotBlank() } ?: return
+        if (nextId == cur.volumeId) return
+        if (prefetchTargetId == nextId) {
+            if (prefetchJob?.isActive == true || prefetchedVolume?.volumeId == nextId) return
+            if (prefetchFailedId == nextId) return
+        }
+        prefetchJob?.cancel()
+        prefetchTargetId = nextId
+        prefetchedVolume = null
+        prefetchFailedId = null
+        val work = pathWord
+        prefetchJob = viewModelScope.launch {
+            val loaded = runCatching {
+                libraryRepository.loadNovelVolumeOfflineFirst(work, nextId)
+            }.getOrNull()
+            if (prefetchTargetId != nextId) return@launch
+            if (loaded != null && !loaded.isLocked && loaded.blocks.isNotEmpty()) {
+                prefetchedVolume = loaded
+                preloadNovelImages(context, loaded)
+            } else {
+                prefetchFailedId = nextId
+            }
         }
     }
 
@@ -351,6 +442,20 @@ fun NovelReaderScreen(
     var showTocSheet by remember { mutableStateOf(false) }
     var zoomedIllustration by remember { mutableStateOf<Any?>(null) }
 
+    // 关闭排版/目录面板时，这一下点击只用于退出面板，不能穿透去点正文（例如打开插图预览）
+    val interactionGate = remember { ReaderInteractionGate() }
+    val overlayOpen = showTypographySheet || showTocSheet
+    val hadOverlay = remember { mutableStateOf(false) }
+    LaunchedEffect(overlayOpen) {
+        if (overlayOpen) {
+            hadOverlay.value = true
+            interactionGate.setOverlayOpen(true)
+        } else {
+            interactionGate.setOverlayOpen(false, suppressAfterClose = hadOverlay.value)
+            hadOverlay.value = false
+        }
+    }
+
     val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             runCatching {
@@ -435,7 +540,10 @@ fun NovelReaderScreen(
             )
         }
 
-        val pagerState = rememberPagerState(pageCount = { pages.size.coerceAtLeast(1) })
+        // 换卷时重建 pager，避免预取直上时沿用上一卷的页码
+        val pagerState = key(rawContent?.volumeId) {
+            rememberPagerState(pageCount = { pages.size.coerceAtLeast(1) })
+        }
         val scrollState = rememberLazyListState()
         var currentPageIdx by remember { mutableIntStateOf(0) }
 
@@ -444,6 +552,7 @@ fun NovelReaderScreen(
                 val target = NovelPaginator.findPageIndexForOffset(pages, state.charOffset)
                 pagerState.scrollToPage(target)
                 currentPageIdx = target
+                viewModel.maybePrefetchNext(target, pages.size)
             }
         }
 
@@ -453,6 +562,7 @@ fun NovelReaderScreen(
                 .distinctUntilChanged()
                 .collect { pageIdx ->
                     currentPageIdx = pageIdx
+                    viewModel.maybePrefetchNext(pageIdx, pages.size)
                     pages.getOrNull(pageIdx)?.let { viewModel.onCharOffsetChanged(it.startCharOffset) }
                 }
         }
@@ -484,7 +594,9 @@ fun NovelReaderScreen(
                 .focusRequester(keyFocusRequester)
                 .focusable()
                 .onKeyEvent { event ->
-                    if (settings.novelVolumeKeyTurn && event.type == KeyEventType.KeyDown) {
+                    if (!interactionGate.allowContentTap()) {
+                        false
+                    } else if (settings.novelVolumeKeyTurn && event.type == KeyEventType.KeyDown) {
                         when (event.key) {
                             Key.VolumeUp -> {
                                 stepPage(-1)
@@ -502,7 +614,13 @@ fun NovelReaderScreen(
                 },
         ) {
             when {
-                state.isLoading -> LoadingBox()
+                state.isLoading -> ReaderLoadingView(
+                    title = workTitle,
+                    subtitle = "正在载入正文…",
+                    background = bgColor,
+                    contentColor = textColor,
+                    animate = !einkReader,
+                )
                 state.error != null && rawContent == null -> {
                     ErrorRetryView(
                         message = state.error!!,
@@ -520,6 +638,25 @@ fun NovelReaderScreen(
                 }
                 rawContent != null -> {
                     if (settings.novelPageMode == NovelPageMode.SCROLL) {
+                        LaunchedEffect(scrollState, pages, rawContent.volumeId, displayedBlocks.size) {
+                            snapshotFlow {
+                                scrollState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                            }
+                                .distinctUntilChanged()
+                                .collect { lastIdx ->
+                                    val blockIdx = lastIdx.coerceIn(0, displayedBlocks.size)
+                                    val offset = if (blockIdx >= displayedBlocks.size) {
+                                        Int.MAX_VALUE
+                                    } else {
+                                        blockStartOffset(displayedBlocks, blockIdx)
+                                    }
+                                    val pageIdx = if (pages.isEmpty()) 0
+                                    else NovelPaginator.findPageIndexForOffset(pages, offset)
+                                    if (pages.isNotEmpty()) {
+                                        viewModel.maybePrefetchNext(pageIdx, pages.size)
+                                    }
+                                }
+                        }
                         LazyColumn(
                             state = scrollState,
                             contentPadding = PaddingValues(
@@ -532,7 +669,11 @@ fun NovelReaderScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .pointerInput(Unit) {
-                                    detectTapGestures(onTap = { showControls = !showControls })
+                                    detectTapGestures(onTap = {
+                                        if (interactionGate.allowContentTap()) {
+                                            showControls = !showControls
+                                        }
+                                    })
                                 },
                         ) {
                             items(displayedBlocks) { block ->
@@ -543,7 +684,7 @@ fun NovelReaderScreen(
                                     headingFontFamily = headingFontFamily,
                                     fontSizeSp = settings.novelFontSizeSp,
                                     lineHeightMultiplier = settings.novelLineHeightMultiplier,
-                                    onZoomImage = { zoomedIllustration = it },
+                                    onZoomImage = { model -> if (interactionGate.allowContentTap()) zoomedIllustration = model },
                                 )
                             }
                             item(key = "vol_footer") {
@@ -594,12 +735,14 @@ fun NovelReaderScreen(
                                     .pointerInput(pageIndex) {
                                         detectTapGestures(
                                             onTap = { tap ->
-                                                val w = size.width.toFloat().coerceAtLeast(1f)
-                                                val r = tap.x / w
-                                                when {
-                                                    r < 0.30f -> stepPage(-1)
-                                                    r > 0.70f -> stepPage(1)
-                                                    else -> showControls = !showControls
+                                                if (interactionGate.allowContentTap()) {
+                                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                                    val r = tap.x / w
+                                                    when {
+                                                        r < 0.30f -> stepPage(-1)
+                                                        r > 0.70f -> stepPage(1)
+                                                        else -> showControls = !showControls
+                                                    }
                                                 }
                                             },
                                         )
@@ -629,7 +772,7 @@ fun NovelReaderScreen(
                                             headingFontFamily = headingFontFamily,
                                             fontSizeSp = settings.novelFontSizeSp,
                                             lineHeightMultiplier = settings.novelLineHeightMultiplier,
-                                            onZoomImage = { zoomedIllustration = it },
+                                            onZoomImage = { model -> if (interactionGate.allowContentTap()) zoomedIllustration = model },
                                         )
                                     }
                                 }
@@ -975,6 +1118,22 @@ fun NovelReaderScreen(
             model = zoomedIllustration!!,
             onDismiss = { zoomedIllustration = null },
         )
+    }
+}
+
+/** 滚动模式下用「最后一个可见块」的字符偏移换算到分页位置，用于预取阈值判断。 */
+private fun blockStartOffset(blocks: List<NovelBlock>, index: Int): Int {
+    val block = blocks.getOrNull(index) ?: return Int.MAX_VALUE
+    return when (block) {
+        is NovelBlock.Paragraph -> block.charOffset
+        is NovelBlock.Illustration -> block.charOffset
+        is NovelBlock.Heading -> blocks.drop(index + 1).firstNotNullOfOrNull { next ->
+            when (next) {
+                is NovelBlock.Paragraph -> next.charOffset
+                is NovelBlock.Illustration -> next.charOffset
+                else -> null
+            }
+        } ?: Int.MAX_VALUE
     }
 }
 

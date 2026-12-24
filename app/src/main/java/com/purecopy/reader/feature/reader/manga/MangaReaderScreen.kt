@@ -1,5 +1,6 @@
 package com.purecopy.reader.feature.reader.manga
 
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
@@ -66,6 +67,7 @@ import androidx.compose.runtime.LaunchedEffect
 import com.purecopy.reader.core.ui.LocalEinkMode
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -108,7 +110,7 @@ import com.purecopy.reader.core.datastore.AppSettings
 import com.purecopy.reader.core.datastore.MangaReadMode
 import com.purecopy.reader.core.update.SilentUpdateScheduler
 import com.purecopy.reader.core.ui.components.ErrorRetryView
-import com.purecopy.reader.core.ui.components.LoadingBox
+import com.purecopy.reader.core.ui.ReaderLoadingView
 import com.purecopy.reader.data.repository.LibraryRepository
 import com.purecopy.reader.domain.model.ChapterItem
 import com.purecopy.reader.domain.model.ContentType
@@ -116,6 +118,11 @@ import com.purecopy.reader.domain.model.MangaChapterContent
 import com.purecopy.reader.domain.model.MangaPage
 import com.purecopy.reader.domain.source.ContentSource
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import com.purecopy.reader.feature.reader.ReaderInteractionGate
+import com.purecopy.reader.feature.reader.ReaderPrefetchPolicy
+import com.purecopy.reader.feature.reader.preloadMangaImages
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -196,6 +203,7 @@ data class MangaReaderUiState(
 
 @HiltViewModel
 class MangaReaderViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val source: ContentSource,
     private val libraryRepository: LibraryRepository,
     private val prefs: AppPreferencesRepository,
@@ -222,12 +230,39 @@ class MangaReaderViewModel @Inject constructor(
     private var workTitle: String = ""
     private var workCover: String = ""
 
+    private var openJob: Job? = null
+    private var openGeneration: Int = 0
+    private var catalogJob: Job? = null
+    private var catalogJobFor: String? = null
+    private var catalogOwnerPath: String = ""
+
+    // 静默预取下一话：翻到本话末段时后台把下一话正文取好，并预热前几页图片
+    private var prefetchTargetId: String? = null
+    private var prefetchJob: Job? = null
+    private var prefetchedChapter: MangaChapterContent? = null
+    private var prefetchFailedId: String? = null
+
     fun openChapter(pathWord: String, chapterId: String, title: String, cover: String) {
         this.pathWord = pathWord
         this.workTitle = title
         this.workCover = cover
+        openJob?.cancel()
 
-        viewModelScope.launch {
+        // 1) 预取命中：直接上屏，不经过加载态（话末翻下一话几乎零等待）
+        val instant = prefetchedChapter?.takeIf { it.chapterId == chapterId }
+        if (instant != null) {
+            prefetchedChapter = null
+            if (prefetchTargetId == chapterId) prefetchTargetId = null
+            prefetchJob?.cancel()
+            prefetchJob = null
+            prefetchFailedId = null
+            val gen = ++openGeneration
+            applyOpenedChapter(instant, initialCatalogFor(pathWord, chapterId), resumePage = 0, gen = gen)
+            return
+        }
+
+        val gen = ++openGeneration
+        openJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isLoading = true,
@@ -237,30 +272,34 @@ class MangaReaderViewModel @Inject constructor(
                 )
             }
 
-            // Load chapter list (for guaranteed prev/next + chapter drawer) alongside chapter content
-            val catalogDeferred = async {
-                if (_uiState.value.catalog.any { it.id == chapterId }) {
-                    _uiState.value.catalog
-                } else {
-                    loadFullCatalog(pathWord, chapterId)
-                }
-            }
-            val history = libraryRepository.getHistoryItem(ContentType.MANGA, pathWord)
-            val resumePage = if (history?.chapterId == chapterId) history.position else 0
+            // 先用详情页缓存里的目录（如有）；正文加载永远不等目录网络
+            val cachedCatalog = initialCatalogFor(pathWord, chapterId)
+            val hasCatalog = cachedCatalog.any { it.id == chapterId }
+            val baseCatalog = if (hasCatalog) cachedCatalog else emptyList()
 
+            val historyDeferred = async {
+                runCatching { libraryRepository.getHistoryItem(ContentType.MANGA, pathWord) }.getOrNull()
+            }
+
+            // 如果下一话正在预取且就是这次目标，等它结束再取缓存，避免重复请求同一话
+            if (prefetchTargetId == chapterId && prefetchJob?.isActive == true) {
+                runCatching { prefetchJob?.join() }
+            }
             val chapterResult = runCatching {
                 libraryRepository.loadMangaChapterOfflineFirst(pathWord, chapterId)
             }
-            val catalog = catalogDeferred.await()
+            val history = historyDeferred.await()
+            if (gen != openGeneration) return@launch
+            val resumePage = if (history?.chapterId == chapterId) history.position else 0
 
             chapterResult
                 .onSuccess { rawChapter ->
-                    val enriched = enrichNeighbors(rawChapter, catalog)
+                    val enriched = enrichNeighbors(rawChapter, baseCatalog)
                     val safePage = resumePage.coerceIn(0, (enriched.pages.size - 1).coerceAtLeast(0))
                     _uiState.update { cur ->
                         cur.copy(
                             isLoading = false,
-                            catalog = catalog,
+                            catalog = baseCatalog,
                             loadedChapters = listOf(enriched),
                             activeChapterId = enriched.chapterId,
                             currentPage = safePage,
@@ -269,20 +308,95 @@ class MangaReaderViewModel @Inject constructor(
                         )
                     }
                     persistProgress(enriched, safePage)
+                    if (prefetchTargetId == chapterId) {
+                        prefetchTargetId = null
+                        prefetchedChapter = null
+                        prefetchJob = null
+                    }
+                    prefetchFailedId = null
+                    maybePrefetchNext(enriched, safePage)
+                    if (!hasCatalog) ensureCatalogAsync(gen, chapterId)
                 }
                 .onFailure { err ->
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            catalog = catalog,
+                            catalog = baseCatalog,
                             error = err.localizedMessage ?: "加载漫画章节失败",
                         )
                     }
+                    if (!hasCatalog) ensureCatalogAsync(gen, chapterId)
                 }
         }
     }
 
+    private fun cachedCatalogFor(pathWord: String, chapterId: String): List<ChapterItem> {
+        val entry = runCatching {
+            detailCache.peek(detailCache.keyOf(ContentType.MANGA, pathWord))
+        }.getOrNull() ?: return emptyList()
+        return entry.chaptersByGroup.values.firstOrNull { list -> list.any { it.id == chapterId } }.orEmpty()
+    }
+
+    private fun initialCatalogFor(pathWord: String, chapterId: String): List<ChapterItem> {
+        val cached = cachedCatalogFor(pathWord, chapterId)
+        if (cached.isNotEmpty()) return cached
+        val current = _uiState.value.catalog
+        return if (catalogOwnerPath == pathWord && current.any { it.id == chapterId }) current else emptyList()
+    }
+
+    private fun applyOpenedChapter(
+        chapter: MangaChapterContent,
+        catalog: List<ChapterItem>,
+        resumePage: Int,
+        gen: Int,
+    ) {
+        val hasCatalog = catalog.any { it.id == chapter.chapterId }
+        val baseCatalog = if (hasCatalog) catalog else emptyList()
+        val enriched = enrichNeighbors(chapter, baseCatalog)
+        val safePage = resumePage.coerceIn(0, (enriched.pages.size - 1).coerceAtLeast(0))
+        _uiState.update { cur ->
+            cur.copy(
+                isLoading = false,
+                isAppendingNext = false,
+                appendError = null,
+                catalog = baseCatalog,
+                loadedChapters = listOf(enriched),
+                activeChapterId = enriched.chapterId,
+                currentPage = safePage,
+                error = null,
+                jumpNonce = cur.jumpNonce + 1,
+            )
+        }
+        persistProgress(enriched, safePage)
+        prefetchFailedId = null
+        maybePrefetchNext(enriched, safePage)
+        if (!hasCatalog) ensureCatalogAsync(gen, enriched.chapterId)
+    }
+
+    private fun ensureCatalogAsync(gen: Int, chapterId: String) {
+        if (catalogJob?.isActive == true && catalogJobFor == chapterId) return
+        catalogJob?.cancel()
+        catalogJobFor = chapterId
+        val work = pathWord
+        catalogJob = viewModelScope.launch {
+            val catalog = runCatching { loadFullCatalog(work, chapterId) }.getOrDefault(emptyList())
+            if (catalog.isEmpty() || work != pathWord) return@launch
+            catalogOwnerPath = work
+            _uiState.update { cur ->
+                if (gen != openGeneration) {
+                    cur.copy(catalog = catalog)
+                } else {
+                    val enriched = cur.loadedChapters.map { enrichNeighbors(it, catalog) }
+                    cur.copy(catalog = catalog, loadedChapters = enriched)
+                }
+            }
+            if (gen == openGeneration) maybePrefetchNext()
+        }
+    }
+
     private suspend fun loadFullCatalog(pathWord: String, targetChapterId: String): List<ChapterItem> {
+        val cached = cachedCatalogFor(pathWord, targetChapterId)
+        if (cached.any { it.id == targetChapterId }) return cached
         val defaultChapters = runCatching { source.getChapters(ContentType.MANGA, pathWord, "default") }
             .getOrDefault(emptyList())
         if (defaultChapters.any { it.id == targetChapterId }) return defaultChapters
@@ -325,22 +439,32 @@ class MangaReaderViewModel @Inject constructor(
         val nextId = cur.resolveNextId(cur.lastLoadedChapter) ?: return
         if (cur.loadedChapters.any { it.chapterId == nextId }) return
 
+        // 已预取：直接拼到条漫底部
+        val instant = prefetchedChapter?.takeIf { it.chapterId == nextId }
+        if (instant != null) {
+            prefetchedChapter = null
+            if (prefetchTargetId == nextId) prefetchTargetId = null
+            prefetchJob?.cancel()
+            prefetchJob = null
+            prefetchFailedId = null
+            appendChapterIfAbsent(instant)
+            return
+        }
+
         viewModelScope.launch {
             _uiState.update { it.copy(isAppendingNext = true, appendError = null) }
+            if (prefetchTargetId == nextId && prefetchJob?.isActive == true) {
+                runCatching { prefetchJob?.join() }
+            }
             runCatching { libraryRepository.loadMangaChapterOfflineFirst(pathWord, nextId) }
                 .onSuccess { rawNext ->
-                    val enriched = enrichNeighbors(rawNext, _uiState.value.catalog)
-                    _uiState.update { s ->
-                        if (s.loadedChapters.any { it.chapterId == enriched.chapterId }) {
-                            s.copy(isAppendingNext = false)
-                        } else {
-                            s.copy(
-                                isAppendingNext = false,
-                                appendError = null,
-                                loadedChapters = s.loadedChapters + enriched,
-                            )
-                        }
+                    if (prefetchTargetId == nextId) {
+                        prefetchTargetId = null
+                        prefetchedChapter = null
+                        prefetchJob = null
                     }
+                    appendChapterIfAbsent(rawNext)
+                    preloadMangaImages(context, rawNext)
                 }
                 .onFailure { err ->
                     _uiState.update {
@@ -353,9 +477,25 @@ class MangaReaderViewModel @Inject constructor(
         }
     }
 
+    private fun appendChapterIfAbsent(rawNext: MangaChapterContent) {
+        val enriched = enrichNeighbors(rawNext, _uiState.value.catalog)
+        _uiState.update { s ->
+            if (s.loadedChapters.any { it.chapterId == enriched.chapterId }) {
+                s.copy(isAppendingNext = false)
+            } else {
+                s.copy(
+                    isAppendingNext = false,
+                    appendError = null,
+                    loadedChapters = s.loadedChapters + enriched,
+                )
+            }
+        }
+    }
+
     fun onVisiblePositionChanged(chapterId: String, page: Int) {
         val chapter = _uiState.value.loadedChapters.firstOrNull { it.chapterId == chapterId } ?: return
         val safe = page.coerceIn(0, (chapter.pages.size - 1).coerceAtLeast(0))
+        maybePrefetchNext(chapter, safe)
         val prevState = _uiState.value
         if (prevState.activeChapterId == chapterId && prevState.currentPage == safe) return
         _uiState.update {
@@ -367,14 +507,89 @@ class MangaReaderViewModel @Inject constructor(
         persistProgress(chapter, safe)
     }
 
+    /** 只用于条漫/预取判定：不改当前进度，避免把「屏幕最底端页」误写成阅读进度。 */
+    fun onReadingProgressHint(chapterId: String, page: Int) {
+        val chapter = _uiState.value.loadedChapters.firstOrNull { it.chapterId == chapterId } ?: return
+        maybePrefetchNext(chapter, page)
+    }
+
+    private fun maybePrefetchNext() {
+        val cur = _uiState.value
+        val chapter = cur.activeChapter ?: return
+        maybePrefetchNext(chapter, cur.currentPage)
+    }
+
+    private fun maybePrefetchNext(chapter: MangaChapterContent, page: Int) {
+        val cur = _uiState.value
+        if (chapter.chapterId != cur.activeChapterId) return
+        val total = chapter.pages.size
+        if (!ReaderPrefetchPolicy.shouldPrefetchManga(page, total)) return
+        val nextId = cur.resolveNextId(chapter) ?: return
+        if (nextId == chapter.chapterId || nextId.isBlank()) return
+        if (prefetchTargetId == nextId) {
+            if (prefetchJob?.isActive == true || prefetchedChapter?.chapterId == nextId) return
+            if (prefetchFailedId == nextId) return
+        }
+        prefetchJob?.cancel()
+        prefetchTargetId = nextId
+        prefetchedChapter = null
+        prefetchFailedId = null
+        val work = pathWord
+        prefetchJob = viewModelScope.launch {
+            val loaded = runCatching {
+                libraryRepository.loadMangaChapterOfflineFirst(work, nextId)
+            }.getOrNull()
+            if (prefetchTargetId != nextId) return@launch
+            if (loaded != null && loaded.pages.isNotEmpty()) {
+                prefetchedChapter = loaded
+                preloadMangaImages(context, loaded)
+            } else {
+                prefetchFailedId = nextId
+            }
+        }
+    }
+
     fun goPrevChapter() {
-        val prevId = _uiState.value.resolvePrevId(_uiState.value.activeChapter) ?: return
-        openChapter(pathWord, prevId, workTitle, workCover)
+        val cur = _uiState.value
+        val prevId = cur.resolvePrevId(cur.activeChapter)
+        if (prevId != null) {
+            openChapter(pathWord, prevId, workTitle, workCover)
+            return
+        }
+        resolveBoundaryChapterAsync(prev = true)
     }
 
     fun goNextChapter() {
-        val nextId = _uiState.value.resolveNextId(_uiState.value.activeChapter) ?: return
-        openChapter(pathWord, nextId, workTitle, workCover)
+        val cur = _uiState.value
+        val nextId = cur.resolveNextId(cur.activeChapter)
+        if (nextId != null) {
+            openChapter(pathWord, nextId, workTitle, workCover)
+            return
+        }
+        resolveBoundaryChapterAsync(prev = false)
+    }
+
+    /**
+     * 目录还没到时的兜底：末页点下一话先补拉一次目录再继续，不会静默失败。
+     */
+    private fun resolveBoundaryChapterAsync(prev: Boolean) {
+        val active = _uiState.value.activeChapter ?: return
+        // 目录已加载仍没有相邻话 = 确实到头，不再反复补拉
+        if (_uiState.value.catalog.isNotEmpty()) return
+        val work = pathWord
+        viewModelScope.launch {
+            val catalog = runCatching { loadFullCatalog(work, active.chapterId) }.getOrDefault(emptyList())
+            if (catalog.isEmpty() || work != pathWord) return@launch
+            catalogOwnerPath = work
+            _uiState.update { cur ->
+                val enriched = cur.loadedChapters.map { enrichNeighbors(it, catalog) }
+                cur.copy(catalog = catalog, loadedChapters = enriched)
+            }
+            val target = _uiState.value.activeChapter?.let {
+                if (prev) _uiState.value.resolvePrevId(it) else _uiState.value.resolveNextId(it)
+            } ?: return@launch
+            openChapter(work, target, workTitle, workCover)
+        }
     }
 
     fun jumpToChapter(chapterId: String) {
@@ -492,6 +707,20 @@ fun MangaReaderScreen(
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showCatalogSheet by remember { mutableStateOf(false) }
 
+    // 面板关闭后的同一拍点击不得穿透去翻页（尤其在墨水屏/全屏阅读里）
+    val interactionGate = remember { ReaderInteractionGate() }
+    val overlayOpen = showSettingsSheet || showCatalogSheet
+    val hadOverlay = remember { mutableStateOf(false) }
+    LaunchedEffect(overlayOpen) {
+        if (overlayOpen) {
+            hadOverlay.value = true
+            interactionGate.setOverlayOpen(true)
+        } else {
+            interactionGate.setOverlayOpen(false, suppressAfterClose = hadOverlay.value)
+            hadOverlay.value = false
+        }
+    }
+
     LaunchedEffect(pathWord, chapterId) {
         viewModel.openChapter(pathWord, chapterId, workTitle, workCover)
     }
@@ -530,13 +759,15 @@ fun MangaReaderScreen(
     // 只比较 loadedChapters.size 不会重算，预取管线看起来就「必定失效」。
     LaunchedEffect(state.activeChapterId, state.currentPage, activePageCount) {
         val pages = activeChapter?.pages ?: return@LaunchedEffect
+        if (pages.isEmpty()) return@LaunchedEffect
         val loader = SingletonImageLoader.get(context)
         val start = (state.currentPage + 1).coerceAtLeast(0)
-        val end = (state.currentPage + 3).coerceAtMost(pages.lastIndex)
+        val end = (state.currentPage + ReaderPrefetchPolicy.CURRENT_PAGE_PRELOAD_AHEAD)
+            .coerceAtMost(pages.lastIndex)
         for (i in start..end) {
             val page = pages[i]
             val data: Any = page.localPath?.let { File(it) } ?: page.imageUrl
-            loader.enqueue(ImageRequest.Builder(context).data(data).build())
+            runCatching { loader.enqueue(ImageRequest.Builder(context).data(data).build()) }
         }
     }
 
@@ -550,10 +781,13 @@ fun MangaReaderScreen(
         activePageCount.coerceAtLeast(1)
     }
 
-    val pagerState = rememberPagerState(
-        initialPage = if (doublePage) state.currentPage.coerceAtLeast(0) / 2 else state.currentPage.coerceAtLeast(0),
-        pageCount = { pagerPageCount },
-    )
+    // 换话时重建 pager：预取命中时没有加载态过渡，避免旧页索引在新目录里闪一下
+    val pagerState = key(state.activeChapterId) {
+        rememberPagerState(
+            initialPage = if (doublePage) state.currentPage.coerceAtLeast(0) / 2 else state.currentPage.coerceAtLeast(0),
+            pageCount = { pagerPageCount },
+        )
+    }
     val listState = rememberLazyListState()
 
     // 开关双页后 pager 的索引含义变了（1 项 = 2 页），重新对齐到当前页
@@ -591,6 +825,10 @@ fun MangaReaderScreen(
                 val row = webtoonRows.getOrNull(firstIdx)
                 if (row is WebtoonRow.PageItem) {
                     viewModel.onVisiblePositionChanged(row.chapterId, row.page.index)
+                }
+                val bottomRow = webtoonRows.getOrNull(lastIdx)
+                if (bottomRow is WebtoonRow.PageItem) {
+                    viewModel.onReadingProgressHint(bottomRow.chapterId, bottomRow.page.index)
                 }
                 if (lastIdx >= webtoonRows.lastIndex - 2) {
                     viewModel.loadNextChapterSeamless()
@@ -656,7 +894,9 @@ fun MangaReaderScreen(
             .focusRequester(keyFocusRequester)
             .focusable()
             .onKeyEvent { event ->
-                if (settings.mangaVolumeKeyTurn && event.type == KeyEventType.KeyDown) {
+                if (!interactionGate.allowContentTap()) {
+                    false
+                } else if (settings.mangaVolumeKeyTurn && event.type == KeyEventType.KeyDown) {
                     when (event.key) {
                         Key.VolumeUp -> {
                             stepPage(-1)
@@ -674,7 +914,16 @@ fun MangaReaderScreen(
             },
     ) {
         when {
-            state.isLoading -> LoadingBox()
+            state.isLoading -> {
+                val einkLoading = LocalEinkMode.current
+                ReaderLoadingView(
+                    title = workTitle,
+                    subtitle = "正在载入章节…",
+                    background = if (einkLoading) Color.White else Color(0xFF0E0F12),
+                    contentColor = if (einkLoading) Color.Black else Color.White,
+                    animate = !einkLoading,
+                )
+            }
             state.error != null && activeChapter == null -> {
                 ErrorRetryView(
                     message = state.error!!,
@@ -701,16 +950,22 @@ fun MangaReaderScreen(
                             )
                             .pointerInput(Unit) {
                                 detectTapGestures(
-                                    onTap = { showControls = !showControls },
+                                    onTap = {
+                                        if (interactionGate.allowContentTap()) {
+                                            showControls = !showControls
+                                        }
+                                    },
                                     onDoubleTap = { tap ->
-                                        stripZoom.doubleTap(
-                                            focal = tap,
-                                            viewport = stripViewport,
-                                            content = Offset(
-                                                stripViewport.width.toFloat(),
-                                                stripViewport.height.toFloat(),
-                                            ),
-                                        )
+                                        if (interactionGate.allowContentTap()) {
+                                            stripZoom.doubleTap(
+                                                focal = tap,
+                                                viewport = stripViewport,
+                                                content = Offset(
+                                                    stripViewport.width.toFloat(),
+                                                    stripViewport.height.toFloat(),
+                                                ),
+                                            )
+                                        }
                                     },
                                 )
                             }
@@ -795,19 +1050,27 @@ fun MangaReaderScreen(
                     // 双页时屏幕正中是两页的接缝，如果按单页 30% 判定，
                     // 点正中会命中某页的边缘变成翻页，菜单反而关不掉（用户反馈的核心问题）
                     val tapZones = Modifier.readerTapZones(
-                        onLeft = { stepPage(if (isRtl) 1 else -1) },
-                        onCenter = {
-                            if (showSettingsSheet) showSettingsSheet = false
-                            else if (showCatalogSheet) showCatalogSheet = false
-                            else showControls = !showControls
+                        onLeft = {
+                            if (interactionGate.allowContentTap()) stepPage(if (isRtl) 1 else -1)
                         },
-                        onRight = { stepPage(if (isRtl) -1 else 1) },
+                        onCenter = {
+                            if (interactionGate.allowContentTap()) {
+                                if (showSettingsSheet) showSettingsSheet = false
+                                else if (showCatalogSheet) showCatalogSheet = false
+                                else showControls = !showControls
+                            }
+                        },
+                        onRight = {
+                            if (interactionGate.allowContentTap()) stepPage(if (isRtl) -1 else 1)
+                        },
                     )
                     HorizontalPager(
                         state = pagerState,
                         reverseLayout = isRtl,
                         // 墨水屏：手指滑动会拖出一片残影，翻页只走点击/按钮
                         userScrollEnabled = !LocalEinkMode.current,
+                        // 邻页提前组合/加载图片，翻页首帧不用等解码
+                        beyondViewportPageCount = 1,
                         modifier = Modifier.fillMaxSize(),
                     ) { pageIndex ->
                         if (doublePage) {

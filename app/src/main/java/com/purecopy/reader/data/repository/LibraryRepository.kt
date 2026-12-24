@@ -35,6 +35,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
 
 data class UpdateCheckSummary(
     val checkedCount: Int,
@@ -313,45 +314,115 @@ class LibraryRepository @Inject constructor(
     }
 
     /**
+     * 短时正文缓存（进程内、LRU）：预加载下一话 / 退出重进 / 来回翻卷时不再重复读盘或打网络。
+     * 与 DetailCache 分开：这里只放已解析好的章节正文，不落盘。
+     */
+    private val contentCacheLock = Any()
+    private val mangaContentCache = LinkedHashMap<String, Pair<Long, MangaChapterContent>>(16, 0.75f, true)
+    private val novelContentCache = LinkedHashMap<String, Pair<Long, NovelChapterContent>>(8, 0.75f, true)
+
+    private fun cachedManga(key: String): MangaChapterContent? = synchronized(contentCacheLock) {
+        val entry = mangaContentCache[key] ?: return null
+        if (System.currentTimeMillis() - entry.first > CONTENT_CACHE_TTL_MS) {
+            mangaContentCache.remove(key)
+            null
+        } else {
+            entry.second
+        }
+    }
+
+    private fun putMangaCache(key: String, value: MangaChapterContent) = synchronized(contentCacheLock) {
+        mangaContentCache[key] = System.currentTimeMillis() to value
+        while (mangaContentCache.size > MANGA_CACHE_LIMIT) {
+            mangaContentCache.remove(mangaContentCache.keys.first())
+        }
+    }
+
+    private fun cachedNovel(key: String): NovelChapterContent? = synchronized(contentCacheLock) {
+        val entry = novelContentCache[key] ?: return null
+        if (System.currentTimeMillis() - entry.first > CONTENT_CACHE_TTL_MS) {
+            novelContentCache.remove(key)
+            null
+        } else {
+            entry.second
+        }
+    }
+
+    private fun putNovelCache(key: String, value: NovelChapterContent) = synchronized(contentCacheLock) {
+        novelContentCache[key] = System.currentTimeMillis() to value
+        while (novelContentCache.size > NOVEL_CACHE_LIMIT) {
+            novelContentCache.remove(novelContentCache.keys.first())
+        }
+    }
+
+    /**
      * Offline-first manga chapter loader: checks local downloaded chapter before hitting network.
+     * 文件读取 / JSON 解析全部放到 IO 线程，避免下载好的章节在进入时卡主线程；
+     * 命中过的章节留在短时内存缓存里，预加载完成后再翻页可直接零等待复用。
      */
     suspend fun loadMangaChapterOfflineFirst(pathWord: String, chapterId: String): MangaChapterContent {
-        val taskId = "${source.sourceId}:${ContentType.MANGA.name}:$pathWord:$chapterId"
-        val task = downloadTaskDao.getById(taskId)
-        if (task != null && task.status == "COMPLETED" && task.localDir.isNotBlank()) {
-            val dir = File(task.localDir)
-            val metaFile = File(dir, "meta.json")
-            if (metaFile.exists()) {
-                runCatching {
-                    val saved = json.decodeFromString<MangaChapterContent>(metaFile.readText())
-                    val localPages = saved.pages.map { page ->
-                        val localImg = File(dir, "page_${page.index}.img")
-                        if (localImg.exists()) page.copy(localPath = localImg.absolutePath) else page
-                    }
-                    if (localPages.isNotEmpty() && localPages.all { it.localPath != null }) {
-                        return saved.copy(pages = localPages)
+        val cacheKey = "${source.sourceId}:${ContentType.MANGA.name}:$pathWord:$chapterId"
+        cachedManga(cacheKey)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            val taskId = cacheKey
+            val task = downloadTaskDao.getById(taskId)
+            if (task != null && task.status == "COMPLETED" && task.localDir.isNotBlank()) {
+                val dir = File(task.localDir)
+                val metaFile = File(dir, "meta.json")
+                if (metaFile.exists()) {
+                    val local = runCatching {
+                        val saved = json.decodeFromString<MangaChapterContent>(metaFile.readText())
+                        val localPages = saved.pages.map { page ->
+                            val localImg = File(dir, "page_${page.index}.img")
+                            if (localImg.exists()) page.copy(localPath = localImg.absolutePath) else page
+                        }
+                        if (localPages.isNotEmpty() && localPages.all { it.localPath != null }) {
+                            saved.copy(pages = localPages)
+                        } else {
+                            null
+                        }
+                    }.getOrNull()
+                    if (local != null) {
+                        putMangaCache(cacheKey, local)
+                        return@withContext local
                     }
                 }
             }
+            source.getMangaChapterContent(pathWord, chapterId).also { putMangaCache(cacheKey, it) }
         }
-        return source.getMangaChapterContent(pathWord, chapterId)
     }
 
     /**
      * Offline-first novel volume loader: checks local downloaded JSON + images before network.
+     * 正文解析体积大，读盘与 JSON 解码不放在主线程；命中后进短时缓存（预加载下一卷直接复用）。
      */
     suspend fun loadNovelVolumeOfflineFirst(pathWord: String, volumeId: String): NovelChapterContent {
-        val taskId = "${source.sourceId}:${ContentType.NOVEL.name}:$pathWord:$volumeId"
-        val task = downloadTaskDao.getById(taskId)
-        if (task != null && task.status == "COMPLETED" && task.localDir.isNotBlank()) {
-            val contentFile = File(task.localDir, "content.json")
-            if (contentFile.exists()) {
-                runCatching {
-                    return json.decodeFromString<NovelChapterContent>(contentFile.readText())
+        val t2s = runCatching { prefs.current().novelConvertT2S }.getOrDefault(false)
+        val cacheKey = "${source.sourceId}:${ContentType.NOVEL.name}:$pathWord:$volumeId:$t2s"
+        cachedNovel(cacheKey)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            val taskId = "${source.sourceId}:${ContentType.NOVEL.name}:$pathWord:$volumeId"
+            val task = downloadTaskDao.getById(taskId)
+            if (task != null && task.status == "COMPLETED" && task.localDir.isNotBlank()) {
+                val contentFile = File(task.localDir, "content.json")
+                if (contentFile.exists()) {
+                    val local = runCatching {
+                        json.decodeFromString<NovelChapterContent>(contentFile.readText())
+                    }.getOrNull()
+                    if (local != null) {
+                        putNovelCache(cacheKey, local)
+                        return@withContext local
+                    }
                 }
             }
+            source.getNovelChapterContent(pathWord, volumeId).also { putNovelCache(cacheKey, it) }
         }
-        return source.getNovelChapterContent(pathWord, volumeId)
+    }
+
+    private companion object {
+        const val CONTENT_CACHE_TTL_MS = 15 * 60 * 1000L
+        const val MANGA_CACHE_LIMIT = 12
+        const val NOVEL_CACHE_LIMIT = 6
     }
 
     fun getDownloadRootDir(): File = File(context.filesDir, "downloads").apply { mkdirs() }

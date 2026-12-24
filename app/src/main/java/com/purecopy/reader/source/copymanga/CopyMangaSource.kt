@@ -87,6 +87,7 @@ class CopyMangaSource @Inject constructor(
     private val detailCache = TtlCache<String, WorkDetail>(5 * 60 * 1000L, 128)
     private val chaptersCache = TtlCache<String, List<ChapterItem>>(5 * 60 * 1000L, 128)
     private val mangaPagesCache = TtlCache<String, MangaChapterContent>(20 * 60 * 1000L, 64)
+    private val novelContentCache = TtlCache<String, NovelChapterContent>(20 * 60 * 1000L, 32)
     private val webHtmlCache = TtlCache<String, String>(60 * 1000L, 32)
 
     private suspend fun isT2S(): Boolean = prefs.current().convertTraditionalToSimplified
@@ -865,6 +866,21 @@ class CopyMangaSource @Inject constructor(
     ): NovelChapterContent {
         val t2sTitle = isT2S()
         val t2sBody = isNovelT2S()
+        val cacheKey = "$pathWord:$volumeId:$t2sTitle:$t2sBody"
+        novelContentCache.get(cacheKey)?.let { return it }
+        val loaded = fetchNovelChapterContent(pathWord, volumeId, t2sTitle, t2sBody)
+        if (!loaded.isLocked && loaded.blocks.isNotEmpty()) {
+            novelContentCache.put(cacheKey, loaded)
+        }
+        return loaded
+    }
+
+    private suspend fun fetchNovelChapterContent(
+        pathWord: String,
+        volumeId: String,
+        t2sTitle: Boolean,
+        t2sBody: Boolean,
+    ): NovelChapterContent {
         val results = apiGet("/api/v3/book/${encodePath(pathWord)}/volume/${encodePath(volumeId)}")
         val raw = CopyMangaParser.parseNovelVolumeDetail(results, t2sTitle)
         if (raw.isLocked || raw.txtAddr.isBlank()) {
@@ -874,15 +890,17 @@ class CopyMangaSource @Inject constructor(
                     jsExtractScript = "document.body ? document.body.innerText : ''",
                 )
                 if (!fallbackText.isNullOrBlank() && fallbackText.length > 80) {
-                    val blocks = fallbackText.lines()
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() }
-                        .mapIndexed { idx, line ->
-                            NovelBlock.Paragraph(
-                                text = ChineseConverter.toSimplified(line, t2sBody),
-                                charOffset = idx * 40,
-                            )
-                        }
+                    val blocks = withContext(Dispatchers.Default) {
+                        fallbackText.lines()
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .mapIndexed { idx, line ->
+                                NovelBlock.Paragraph(
+                                    text = ChineseConverter.toSimplified(line, t2sBody),
+                                    charOffset = idx * 40,
+                                )
+                            }
+                    }
                     return NovelChapterContent(
                         volumeId = raw.volumeId.ifBlank { volumeId },
                         volumeName = raw.volumeName,
@@ -904,29 +922,35 @@ class CopyMangaSource @Inject constructor(
         }
 
         val bytes = fetchContentBytes(raw.txtAddr)
-        val decoded = NovelTextParser.decodeBytes(bytes, raw.txtEncoding)
-        val parsed = NovelTextParser.buildVolumeContent(
-            volumeId = raw.volumeId.ifBlank { volumeId },
-            volumeName = raw.volumeName,
-            prevVolumeId = raw.prevId,
-            nextVolumeId = raw.nextId,
-            rawText = decoded,
-            entries = raw.entries,
-            encoding = raw.txtEncoding,
-        )
-        if (!t2sBody) return parsed
-        return parsed.copy(
-            blocks = parsed.blocks.map { block ->
-                when (block) {
-                    is NovelBlock.Heading -> block.copy(title = ChineseConverter.toSimplified(block.title, true))
-                    is NovelBlock.Paragraph -> block.copy(text = ChineseConverter.toSimplified(block.text, true))
-                    is NovelBlock.Illustration -> block.copy(caption = ChineseConverter.toSimplified(block.caption, true))
-                }
-            },
-            sectionTitles = parsed.sectionTitles.map { (title, idx) ->
-                ChineseConverter.toSimplified(title, true) to idx
-            },
-        )
+        // 解码与繁简转换是纯 CPU 工作，别压在调用方主线程上（大卷正文会卡首帧）
+        return withContext(Dispatchers.Default) {
+            val decoded = NovelTextParser.decodeBytes(bytes, raw.txtEncoding)
+            val parsed = NovelTextParser.buildVolumeContent(
+                volumeId = raw.volumeId.ifBlank { volumeId },
+                volumeName = raw.volumeName,
+                prevVolumeId = raw.prevId,
+                nextVolumeId = raw.nextId,
+                rawText = decoded,
+                entries = raw.entries,
+                encoding = raw.txtEncoding,
+            )
+            if (!t2sBody) {
+                parsed
+            } else {
+                parsed.copy(
+                    blocks = parsed.blocks.map { block ->
+                        when (block) {
+                            is NovelBlock.Heading -> block.copy(title = ChineseConverter.toSimplified(block.title, true))
+                            is NovelBlock.Paragraph -> block.copy(text = ChineseConverter.toSimplified(block.text, true))
+                            is NovelBlock.Illustration -> block.copy(caption = ChineseConverter.toSimplified(block.caption, true))
+                        }
+                    },
+                    sectionTitles = parsed.sectionTitles.map { (title, idx) ->
+                        ChineseConverter.toSimplified(title, true) to idx
+                    },
+                )
+            }
+        }
     }
 
     override suspend fun login(
