@@ -1,5 +1,6 @@
 package com.purecopy.reader.feature.profile
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,12 +29,15 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -41,9 +45,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -55,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -68,6 +75,7 @@ import com.purecopy.reader.BuildConfig
 import com.purecopy.reader.core.cache.DetailCache
 import com.purecopy.reader.core.database.ReadingHistoryEntity
 import com.purecopy.reader.core.ui.LocalAppSnackbar
+import com.purecopy.reader.core.ui.LocalEinkMode
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.datastore.AppSettings
 import com.purecopy.reader.core.datastore.ThemeMode
@@ -213,6 +221,18 @@ fun ProfileScreen(
     val cacheStats by viewModel.cacheStats.collectAsState()
     var showLoginDialog by remember { mutableStateOf(false) }
     var versionTapped by remember { mutableStateOf(false) }
+    val eink = LocalEinkMode.current
+    val einkListColors = if (eink) {
+        ListItemDefaults.colors(
+            containerColor = Color.White,
+            headlineColor = Color.Black,
+            supportingColor = Color.Black,
+            leadingIconColor = Color.Black,
+            trailingIconColor = Color.Black,
+        )
+    } else {
+        ListItemDefaults.colors()
+    }
 
     LaunchedEffect(uiState.message) {
         uiState.message?.let {
@@ -229,7 +249,22 @@ fun ProfileScreen(
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("我的 · ${stringResource(R.string.app_name)}") }) },
+        containerColor = if (eink) Color.White else MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = { Text("我的 · ${stringResource(R.string.app_name)}") },
+                colors = if (eink) {
+                    TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.White,
+                        titleContentColor = Color.Black,
+                        navigationIconContentColor = Color.Black,
+                        actionIconContentColor = Color.Black,
+                    )
+                } else {
+                    TopAppBarDefaults.topAppBarColors()
+                },
+            )
+        },
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -242,6 +277,13 @@ fun ProfileScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
+                    colors = if (eink) {
+                        CardDefaults.cardColors(containerColor = Color.White, contentColor = Color.Black)
+                    } else {
+                        CardDefaults.cardColors()
+                    },
+                    elevation = if (eink) CardDefaults.cardElevation(defaultElevation = 0.dp) else CardDefaults.cardElevation(),
+                    border = if (eink) BorderStroke(1.5.dp, Color.Black) else null,
                 ) {
                     Row(
                         modifier = Modifier
@@ -269,7 +311,7 @@ fun ProfileScreen(
                             Text(
                                 text = if (settings.isLoggedIn) "可一键导入云端漫画/轻小说收藏" else "可选登录拷贝账号同步收藏夹",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (eink) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         if (settings.isLoggedIn) {
@@ -294,6 +336,7 @@ fun ProfileScreen(
                     headlineContent = { Text("离线下载与缓存管理") },
                     supportingContent = { Text("管理已缓存的漫画章节与轻小说分卷") },
                     leadingContent = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                    colors = einkListColors,
                     modifier = Modifier.clickable(onClick = onOpenDownloads),
                 )
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -302,15 +345,16 @@ fun ProfileScreen(
                         "同时下载的章节数（默认 8）。开太大容易失败，也会挤占浏览时的网络；" +
                             "浏览时自动压到 2 路，下载排在后面。",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (eink) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(2, 4, 6, 8, 12, 16).forEach { value ->
-                            FilterChip(
+                            ProfileChip(
                                 selected = settings.downloadParallelism == value,
                                 onClick = { viewModel.setDownloadParallelism(value) },
-                                label = { Text("$value") },
+                                label = "$value",
+                                eink = eink,
                             )
                         }
                     }
@@ -320,24 +364,28 @@ fun ProfileScreen(
                     headlineContent = { Text("网络工具箱") },
                     supportingContent = { Text("当前节点：${settings.apiHost} · ${settings.proxyMode.label}") },
                     leadingContent = { Icon(Icons.Rounded.Hub, contentDescription = null) },
+                    colors = einkListColors,
                     modifier = Modifier.clickable(onClick = onOpenNetworkToolbox),
                 )
                 ListItem(
                     headlineContent = { Text("本地备份与 WebDAV 同步") },
                     supportingContent = { Text("JSON 导入导出 · 坚果云/Alist/Nextcloud 云端合并") },
                     leadingContent = { Icon(Icons.Rounded.Backup, contentDescription = null) },
+                    colors = einkListColors,
                     modifier = Modifier.clickable(onClick = onOpenBackup),
                 )
                 ListItem(
                     headlineContent = { Text("阅读历史") },
                     supportingContent = { Text("共 ${history.size} 条 · 清空等操作在二级页完成") },
                     leadingContent = { Icon(Icons.Rounded.History, contentDescription = null) },
+                    colors = einkListColors,
                     modifier = Modifier.clickable(onClick = onOpenHistory),
                 )
                 ListItem(
                     headlineContent = { Text("阅读统计") },
                     supportingContent = { Text("漫画/小说分开计时 · 累计时长 · 阅读热力图") },
                     leadingContent = { Icon(Icons.Rounded.Insights, contentDescription = null) },
+                    colors = einkListColors,
                     modifier = Modifier.clickable(onClick = onOpenStats),
                 )
                 ListItem(
@@ -346,9 +394,13 @@ fun ProfileScreen(
                         Text("已缓存 ${cacheStats.count} / ${cacheStats.limit} 部 · 可调上限与一键清除")
                     },
                     leadingContent = { Icon(Icons.Rounded.Memory, contentDescription = null) },
+                    colors = einkListColors,
                     modifier = Modifier.clickable(onClick = onOpenCacheSettings),
                 )
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 8.dp),
+                    color = if (eink) Color.Black else MaterialTheme.colorScheme.outlineVariant,
+                )
             }
 
             // Appearance & T2S settings
@@ -362,10 +414,11 @@ fun ProfileScreen(
                             ThemeMode.LIGHT to "浅色",
                             ThemeMode.DARK to "深色",
                         ).forEach { (mode, label) ->
-                            FilterChip(
+                            ProfileChip(
                                 selected = settings.themeMode == mode,
                                 onClick = { viewModel.setTheme(mode, settings.dynamicColor) },
-                                label = { Text(label) },
+                                label = label,
+                                eink = eink,
                             )
                         }
                     }
@@ -375,9 +428,12 @@ fun ProfileScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Material You 动态取色 (Android 12+)")
-                        Switch(
-                            checked = settings.dynamicColor,
+                        ProfileSwitch(
+                            // 墨水屏下动态取色没有意义：禁用并显示关闭；切回普通模式后沿用原设置
+                            checked = if (eink) false else settings.dynamicColor,
                             onCheckedChange = { viewModel.setTheme(settings.themeMode, it) },
+                            eink = eink,
+                            enabled = !eink,
                         )
                     }
                     Row(
@@ -390,12 +446,13 @@ fun ProfileScreen(
                             Text(
                                 "平板布局，并锁定当前方向（禁用自动旋转）",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (eink) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Switch(
+                        ProfileSwitch(
                             checked = settings.largeScreenMode,
                             onCheckedChange = viewModel::setLargeScreenMode,
+                            eink = eink,
                         )
                     }
                     Row(
@@ -408,12 +465,13 @@ fun ProfileScreen(
                             Text(
                                 "去动画与横幅、黑白高对比、一级界面按钮整页翻页（墨水屏专用包默认开启）",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (eink) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Switch(
+                        ProfileSwitch(
                             checked = settings.einkMode,
                             onCheckedChange = viewModel::setEinkMode,
+                            eink = eink,
                         )
                     }
                     Row(
@@ -422,9 +480,10 @@ fun ProfileScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("全局繁转简（书名 / 简介 / 目录）")
-                        Switch(
+                        ProfileSwitch(
                             checked = settings.convertTraditionalToSimplified,
                             onCheckedChange = { viewModel.setT2S(it, settings.novelConvertT2S) },
+                            eink = eink,
                         )
                     }
                     Row(
@@ -433,13 +492,17 @@ fun ProfileScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("轻小说正文自动繁转简")
-                        Switch(
+                        ProfileSwitch(
                             checked = settings.novelConvertT2S,
                             onCheckedChange = { viewModel.setT2S(settings.convertTraditionalToSimplified, it) },
+                            eink = eink,
                         )
                     }
                 }
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 8.dp),
+                    color = if (eink) Color.Black else MaterialTheme.colorScheme.outlineVariant,
+                )
             }
 
             // 版本号：只做展示与点击反馈，检查更新留给后续版本
@@ -455,12 +518,12 @@ fun ProfileScreen(
                         text = "CopycopyModa v${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (eink) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
                         text = "点击检查更新",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = if (eink) Color.Black else MaterialTheme.colorScheme.primary,
                     )
                 }
             }
@@ -494,6 +557,7 @@ private fun CopyLoginDialog(
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
+    val eink = LocalEinkMode.current
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -501,8 +565,18 @@ private fun CopyLoginDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = !useToken, onClick = { useToken = false }, label = { Text("账号密码") })
-                    FilterChip(selected = useToken, onClick = { useToken = true }, label = { Text("Token 导入") })
+                    ProfileChip(
+                        selected = !useToken,
+                        onClick = { useToken = false },
+                        label = "账号密码",
+                        eink = eink,
+                    )
+                    ProfileChip(
+                        selected = useToken,
+                        onClick = { useToken = true },
+                        label = "Token 导入",
+                        eink = eink,
+                    )
                 }
                 if (!useToken) {
                     OutlinedTextField(
@@ -537,6 +611,70 @@ private fun CopyLoginDialog(
         },
         dismissButton = {
             OutlinedButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@Composable
+private fun ProfileChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: String,
+    eink: Boolean,
+) {
+    if (eink) {
+        // 墨水屏：选中的黑底白字加粗，未选中纯白底 + 纯黑描边，灰阶下对比最清楚
+        FilterChip(
+            selected = selected,
+            onClick = onClick,
+            label = {
+                Text(
+                    label,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                )
+            },
+            colors = FilterChipDefaults.filterChipColors(
+                containerColor = Color.White,
+                labelColor = Color.Black,
+                selectedContainerColor = Color.Black,
+                selectedLabelColor = Color.White,
+            ),
+            border = BorderStroke(if (selected) 2.dp else 1.dp, Color.Black),
+        )
+    } else {
+        FilterChip(
+            selected = selected,
+            onClick = onClick,
+            label = { Text(label) },
+        )
+    }
+}
+
+@Composable
+private fun ProfileSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    eink: Boolean,
+    enabled: Boolean = true,
+) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        enabled = enabled,
+        colors = if (eink) {
+            // 墨水屏：开 = 纯黑轨道 + 白滑块，关 = 纯白轨道 + 黑滑块 + 纯黑描边
+            SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = Color.Black,
+                checkedBorderColor = Color.Black,
+                checkedIconColor = Color.Black,
+                uncheckedThumbColor = Color.Black,
+                uncheckedTrackColor = Color.White,
+                uncheckedBorderColor = Color.Black,
+                uncheckedIconColor = Color.White,
+            )
+        } else {
+            SwitchDefaults.colors()
         },
     )
 }

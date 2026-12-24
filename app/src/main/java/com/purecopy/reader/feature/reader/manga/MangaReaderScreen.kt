@@ -684,6 +684,8 @@ fun MangaReaderScreen(
     val state by viewModel.uiState.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val context = LocalContext.current
+    // 墨水屏：漫画未能铺满屏幕时的留白用纯白，不再用黑边（仅墨水屏生效）
+    val einkReader = LocalEinkMode.current
     // 全屏阅读：进入就隐藏状态栏，从顶部下滑可临时唤出（普通包与墨水屏一致）
     val readerView = androidx.compose.ui.platform.LocalView.current
     androidx.compose.runtime.DisposableEffect(Unit) {
@@ -890,7 +892,7 @@ fun MangaReaderScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(if (einkReader) Color.White else Color.Black)
             .focusRequester(keyFocusRequester)
             .focusable()
             .onKeyEvent { event ->
@@ -914,16 +916,14 @@ fun MangaReaderScreen(
             },
     ) {
         when {
-            state.isLoading -> {
-                val einkLoading = LocalEinkMode.current
-                ReaderLoadingView(
-                    title = workTitle,
-                    subtitle = "正在载入章节…",
-                    background = if (einkLoading) Color.White else Color(0xFF0E0F12),
-                    contentColor = if (einkLoading) Color.Black else Color.White,
-                    animate = !einkLoading,
-                )
-            }
+            state.isLoading -> ReaderLoadingView(
+                title = workTitle,
+                subtitle = "正在载入章节…",
+                // 普通模式保持纯黑（OLED 黑边更纯）；只有墨水屏才改白边
+                background = if (einkReader) Color.White else Color.Black,
+                contentColor = if (einkReader) Color.Black else Color.White,
+                animate = !einkReader,
+            )
             state.error != null && activeChapter == null -> {
                 ErrorRetryView(
                     message = state.error!!,
@@ -1457,6 +1457,9 @@ private fun MangaPageImage(
     modifier: Modifier = Modifier,
     onImageSize: ((IntSize) -> Unit)? = null,
 ) {
+    val eink = LocalEinkMode.current
+    // 墨水屏留白已改纯白，占位/失败文字与转圈也要反过来用纯黑，否则白底上看不见
+    val placeholderColor = if (eink) Color.Black else Color.White.copy(alpha = 0.7f)
     val model: Any = remember(page.localPath, page.imageUrl) {
         page.localPath?.let { File(it) } ?: page.imageUrl
     }
@@ -1477,9 +1480,9 @@ private fun MangaPageImage(
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = Color.White.copy(alpha = 0.7f))
+                    CircularProgressIndicator(color = placeholderColor)
                     Spacer(Modifier.height(8.dp))
-                    Text("${page.index + 1}", color = Color.White.copy(alpha = 0.7f))
+                    Text("${page.index + 1}", color = placeholderColor)
                 }
             }
         },
@@ -1490,7 +1493,7 @@ private fun MangaPageImage(
                     .height(260.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("第 ${page.index + 1} 页加载失败", color = Color.White.copy(alpha = 0.7f))
+                Text("第 ${page.index + 1} 页加载失败", color = placeholderColor)
             }
         },
     )

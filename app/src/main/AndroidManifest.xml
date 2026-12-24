@@ -23,12 +23,37 @@
             android:name=".MainActivity"
             android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
-            android:theme="@style/Theme.PureCopy">
+            android:theme="@style/Theme.PureCopy" />
+
+        <!-- 默认彩色图标入口；与墨水屏入口二选一，由 EinkLauncherIcon 随设置切换 -->
+        <activity-alias
+            android:name=".LauncherDefault"
+            android:enabled="${launcherColorEnabled}"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="${appLabel}"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+
+        <!-- 墨水屏模式入口：黑白灰图标，与普通版产生区分 -->
+        <activity-alias
+            android:name=".LauncherEink"
+            android:enabled="${launcherEinkEnabled}"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_eink"
+            android:label="${appLabel}"
+            android:roundIcon="@mipmap/ic_launcher_eink_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <provider
             android:name="androidx.startup.InitializationProvider"

@@ -11,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.datastore.ThemeMode
+import com.purecopy.reader.core.ui.EinkLauncherIcon
 import com.purecopy.reader.core.ui.LocalEinkMode
 import com.purecopy.reader.core.ui.theme.PureCopyTheme
 import com.purecopy.reader.feature.download.DownloadScheduler
@@ -22,6 +23,8 @@ import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @AndroidEntryPoint
 @OptIn(ExperimentalMaterial3Api::class)
@@ -75,6 +78,11 @@ class MainActivity : ComponentActivity() {
                 } else {
                     ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 }
+            }
+            // 墨水屏模式开着就用黑白灰图标，关掉恢复彩色；运行中切换即时生效
+            LaunchedEffect(prefs?.einkMode) {
+                val mode = prefs?.einkMode ?: return@LaunchedEffect
+                withContext(Dispatchers.IO) { EinkLauncherIcon.sync(applicationContext, mode) }
             }
             PureCopyTheme(
                 themeMode = prefs?.themeMode ?: ThemeMode.SYSTEM,

@@ -60,7 +60,8 @@ enum class ProxyMode(val label: String) {
 @Serializable
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val dynamicColor: Boolean = true,
+    /** 墨水屏包默认关闭 Material You 动态取色（墨水屏上无意义） */
+    val dynamicColor: Boolean = !com.purecopy.reader.BuildConfig.EINK_VARIANT,
     val convertTraditionalToSimplified: Boolean = true,
     val novelConvertT2S: Boolean = true,
     // Network toolbox
@@ -198,7 +199,7 @@ class AppPreferencesRepository @Inject constructor(
     val settings: Flow<AppSettings> = context.dataStore.data.map { p ->
         AppSettings(
             themeMode = p[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
-            dynamicColor = p[Keys.DYNAMIC_COLOR] ?: true,
+            dynamicColor = if (com.purecopy.reader.BuildConfig.EINK_VARIANT) false else (p[Keys.DYNAMIC_COLOR] ?: true),
             convertTraditionalToSimplified = p[Keys.T2S_GLOBAL] ?: true,
             novelConvertT2S = p[Keys.T2S_NOVEL] ?: true,
             apiHost = p[Keys.API_HOST]
@@ -268,7 +269,7 @@ class AppPreferencesRepository @Inject constructor(
     suspend fun updateTheme(mode: ThemeMode, dynamicColor: Boolean) {
         context.dataStore.edit {
             it[Keys.THEME_MODE] = mode.name
-            it[Keys.DYNAMIC_COLOR] = dynamicColor
+            it[Keys.DYNAMIC_COLOR] = if (com.purecopy.reader.BuildConfig.EINK_VARIANT) false else dynamicColor
         }
     }
 
@@ -446,7 +447,7 @@ class AppPreferencesRepository @Inject constructor(
     ) {
         context.dataStore.edit {
             it[Keys.THEME_MODE] = themeMode.name
-            it[Keys.DYNAMIC_COLOR] = dynamicColor
+            it[Keys.DYNAMIC_COLOR] = if (com.purecopy.reader.BuildConfig.EINK_VARIANT) false else dynamicColor
             it[Keys.T2S_GLOBAL] = t2sGlobal
             it[Keys.T2S_NOVEL] = t2sNovel
             it[Keys.MANGA_MODE] = mangaReadMode.name

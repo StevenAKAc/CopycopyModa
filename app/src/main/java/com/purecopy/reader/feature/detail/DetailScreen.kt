@@ -81,6 +81,7 @@ import com.purecopy.reader.core.database.DownloadTaskEntity
 import com.purecopy.reader.core.cache.DetailCache
 import com.purecopy.reader.core.ui.components.ErrorRetryView
 import com.purecopy.reader.core.ui.LocalAppSnackbar
+import com.purecopy.reader.core.ui.EinkChapterGrid
 import com.purecopy.reader.core.ui.LocalEinkMode
 import com.purecopy.reader.core.ui.components.LoadingBox
 import com.purecopy.reader.data.repository.LibraryRepository
@@ -647,14 +648,15 @@ fun DetailScreen(
                 // 一页放多少话：列数按卡片最小宽度算，行数按「屏幕高度 − 头部高度」算，
                 // 这样章节按钮正好铺满整块区域，不留下半屏空白
                 val headerDp = headerHeightPx / density.density
-                val columns = ((maxWidth.value + 8f) / (104f + 8f)).toInt().coerceAtLeast(2)
-                val gap = 8f
-                // 网格上下各有 16dp 内边距；再留 6dp 安全余量，宁可少放一行也不让最后一行被裁
+                // 列数按去掉左右 contentPadding 后的可用宽度算；行数按精确占位
+                // header + 32 + rows*(row + gap) 再留 10dp 安全余量，避免底行被裁
+                val columns = EinkChapterGrid.columns(maxWidth.value)
                 val rowDp = if (chapterRowPx > 0f) chapterRowPx / density.density else 56f
-                val usable = maxHeight.value - headerDp - 32f - 6f
-                val rows = ((usable + gap) / (rowDp + gap)).toInt().coerceIn(1, 10)
+                val rows = EinkChapterGrid.rows(maxHeight.value, headerDp, rowDp)
                 val pageSize = (columns * rows).coerceAtLeast(1)
-                if (pageSize != einkPageSize) einkPageSize = pageSize
+                LaunchedEffect(pageSize, eink) {
+                    if (eink && pageSize != einkPageSize) einkPageSize = pageSize
+                }
                 val pageCount = ((displayedChapters.size + pageSize - 1) / pageSize).coerceAtLeast(1)
                 val curPage = chapterPage.coerceIn(0, pageCount - 1)
                 val visibleChapters = if (eink) {

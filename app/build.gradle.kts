@@ -33,14 +33,17 @@ android {
         minSdk = 26
         targetSdk = 35
         // versionCode 采用「主*10000 + 次*100 + 修订」编码，便于后续升级
-        versionCode = 10602
-        versionName = "1.6.2"
+        versionCode = 10603
+        versionName = "1.6.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
         }
         manifestPlaceholders["appLabel"] = if (einkBuild) "CopycopyModa 墨水屏" else "CopycopyModa"
+        // 启动入口图标默认值：普通包用彩色入口，墨水屏包用黑白入口；运行时还会随「墨水屏模式」切换
+        manifestPlaceholders["launcherColorEnabled"] = (!einkBuild).toString()
+        manifestPlaceholders["launcherEinkEnabled"] = einkBuild.toString()
         buildConfigField("boolean", "EINK_VARIANT", einkBuild.toString())
         // Identifies the variant's own data namespace. Used to keep cloud backups of the
         // different builds apart; local data is already isolated by the package name.
