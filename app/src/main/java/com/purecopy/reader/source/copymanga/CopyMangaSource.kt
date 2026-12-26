@@ -863,9 +863,11 @@ class CopyMangaSource @Inject constructor(
     override suspend fun getNovelChapterContent(
         pathWord: String,
         volumeId: String,
+        rawBody: Boolean,
     ): NovelChapterContent {
-        val t2sTitle = isT2S()
-        val t2sBody = isNovelT2S()
+        // 下载落盘按原文保存；导出与离线阅读再按当前开关决定简繁，避免下载时的开关“锁死”文本。
+        val t2sTitle = if (rawBody) false else isT2S()
+        val t2sBody = if (rawBody) false else isNovelT2S()
         val cacheKey = "$pathWord:$volumeId:$t2sTitle:$t2sBody"
         novelContentCache.get(cacheKey)?.let { return it }
         val loaded = fetchNovelChapterContent(pathWord, volumeId, t2sTitle, t2sBody)

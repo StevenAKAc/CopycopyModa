@@ -302,8 +302,14 @@ class DetailCache internal constructor(
     private suspend fun loadFromDisk() {
         val directory = dir ?: return
         val files = withContext(Dispatchers.IO) {
-            runCatching { directory.listFiles()?.filter { it.extension == "json" }.orEmpty() }
-                .getOrDefault(emptyList())
+            runCatching {
+                val all = directory.listFiles().orEmpty()
+                // 上次写入中途被杀留下的 .tmp（非 .json 不会被加载）在这里兜底清掉，避免长期堆积
+                all.filter { it.isFile && it.name.endsWith(".tmp") }.forEach { tmp ->
+                    runCatching { tmp.delete() }
+                }
+                all.filter { it.isFile && it.extension == "json" }
+            }.getOrDefault(emptyList())
         }
         val loaded = LinkedHashMap<String, Entry>()
         files.forEach { file ->
@@ -344,10 +350,14 @@ class DetailCache internal constructor(
                 )
                 val text = json.encodeToString(PersistedEntry.serializer(), payload)
                 val tmp = File(directory, "${fileName(key)}.tmp")
-                tmp.writeText(text)
-                if (!tmp.renameTo(target)) {
-                    target.writeText(text)
-                    tmp.delete()
+                try {
+                    tmp.writeText(text)
+                    if (!tmp.renameTo(target)) {
+                        target.writeText(text)
+                    }
+                } finally {
+                    // 成功 rename 后 tmp 已不存在；失败/异常时清掉临时文件，不留在目录里
+                    if (tmp.exists()) runCatching { tmp.delete() }
                 }
                 val size = target.length()
                 synchronized(entries) {

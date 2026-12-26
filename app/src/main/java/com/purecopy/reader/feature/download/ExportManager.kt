@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.purecopy.reader.core.database.DownloadTaskEntity
+import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.network.NetworkClientManager
+import com.purecopy.reader.core.text.ChineseConverter
 import com.purecopy.reader.domain.model.ContentType
 import com.purecopy.reader.domain.model.MangaChapterContent
 import com.purecopy.reader.domain.model.NovelBlock
@@ -45,6 +47,12 @@ enum class ExportFormat(
     ;
 
     fun supports(type: ContentType): Boolean = this != TXT || type == ContentType.NOVEL
+
+    companion object {
+        /** 导出弹窗的默认选项：漫画与轻小说都默认选中 EPUB（有则选，不可用再退回第一个可用项）。 */
+        fun defaultFor(type: ContentType): ExportFormat =
+            EPUB.takeIf { it.supports(type) } ?: entries.first { it.supports(type) }
+    }
 }
 
 /** 一个待导出的文件：内容都写进 [file]，由调用方决定最终落盘位置。 */
@@ -167,10 +175,35 @@ internal object ExportPlanner {
     }
 }
 
+/**
+ * 小说导出文本的简繁处理（纯函数，便于单测）：
+ * 下载落盘保存原文，导出时再按开关决定输出简体还是繁体，避免「下载时的开关」把导出锁死。
+ */
+internal object NovelExportText {
+    fun prepare(content: NovelChapterContent, convertT2S: Boolean): NovelChapterContent {
+        if (!convertT2S) return content
+        return content.copy(
+            volumeName = ChineseConverter.toSimplified(content.volumeName, true),
+            blocks = content.blocks.map { block ->
+                when (block) {
+                    is NovelBlock.Heading -> block.copy(title = ChineseConverter.toSimplified(block.title, true))
+                    is NovelBlock.Paragraph -> block.copy(text = ChineseConverter.toSimplified(block.text, true))
+                    is NovelBlock.Illustration -> block.copy(caption = ChineseConverter.toSimplified(block.caption, true))
+                }
+            },
+            sectionTitles = content.sectionTitles.map { (title, idx) ->
+                ChineseConverter.toSimplified(title, true) to idx
+            },
+        )
+    }
+}
+
 @Singleton
 class ExportManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val networkClientManager: NetworkClientManager,
+    private val prefs: AppPreferencesRepository,
+    private val tempStore: ExportTempStore,
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -195,32 +228,41 @@ class ExportManager @Inject constructor(
         require(completed.isNotEmpty()) { "没有可导出的已下载章节" }
         require(format.supports(type)) { "该格式不支持当前内容类型" }
 
-        val outDir = File(context.cacheDir, "exports_${System.currentTimeMillis()}").apply { mkdirs() }
-        val plans = ExportPlanner.plan(workTitle, type, completed, chaptersPerFile)
+        // 临时目录统一登记：成功时由 ExportCenter 在保存/取消后整目录释放，失败则立即整目录删除；
+        // 进程被杀来不及释放的，由应用启动时的清扫按前缀兜底。
+        val outDir = tempStore.newExportDir()
+        try {
+            val plans = ExportPlanner.plan(workTitle, type, completed, chaptersPerFile)
+            // 小说导出的简繁跟随「轻小说正文自动繁转简」开关（写入时实时读取，不在下载时锁死）
+            val convertNovelT2S = prefs.current().novelConvertT2S
 
-        plans.mapIndexed { index, plan ->
-            onProgress(index, plans.size, plan.fileName)
-            val outFile = File(outDir, "${plan.fileName}.${format.extension}")
-            when (format) {
-                ExportFormat.ZIP -> writeZip(outFile, plan)
-                ExportFormat.TXT -> writeTxt(outFile, plan)
-                ExportFormat.EPUB -> writeEpub(outFile, plan, workTitle, type, workCover)
+            val outputs = plans.mapIndexed { index, plan ->
+                onProgress(index, plans.size, plan.fileName)
+                val outFile = File(outDir, "${plan.fileName}.${format.extension}")
+                when (format) {
+                    ExportFormat.ZIP -> writeZip(outFile, plan)
+                    ExportFormat.TXT -> writeTxt(outFile, plan, convertNovelT2S)
+                    ExportFormat.EPUB -> writeEpub(outFile, plan, workTitle, type, workCover, convertNovelT2S)
+                }
+                ExportOutput(
+                    fileName = "${plan.fileName}.${format.extension}",
+                    file = outFile,
+                    chapterCount = plan.tasks.size,
+                )
             }
-            ExportOutput(
-                fileName = "${plan.fileName}.${format.extension}",
-                file = outFile,
-                chapterCount = plan.tasks.size,
-            )
-        }.also {
-            if (it.isEmpty()) error("没有可导出的内容")
-            onProgress(it.size, plans.size, "")
+            if (outputs.isEmpty()) error("没有可导出的内容")
+            onProgress(outputs.size, plans.size, "")
+            outputs
+        } catch (err: Throwable) {
+            // 包括中途出错与协程取消：本会话的临时目录与半成品一律整目录清理
+            tempStore.discardDir(outDir)
+            throw err
         }
     }
 
+    /** 兼容旧调用：只清孤儿临时目录，不碰仍在导出/待保存的活跃目录。 */
     fun clearCache() {
-        runCatching {
-            context.cacheDir.listFiles { f -> f.name.startsWith("exports") }?.forEach { it.deleteRecursively() }
-        }
+        runCatching { tempStore.sweepOrphans() }
     }
 
     // ---------------------------------------------------------------- ZIP
@@ -261,7 +303,7 @@ class ExportManager @Inject constructor(
 
     // ---------------------------------------------------------------- TXT
 
-    private fun writeTxt(outFile: File, plan: ExportPlan) {
+    private fun writeTxt(outFile: File, plan: ExportPlan, convertNovelT2S: Boolean = false) {
         outFile.parentFile?.mkdirs()
         outFile.bufferedWriter().use { writer ->
             writer.write(plan.sectionTitle)
@@ -270,7 +312,8 @@ class ExportManager @Inject constructor(
             writer.write("=".repeat(32))
             writer.write("\n\n")
             plan.tasks.forEach { task ->
-                val content = readNovel(task) ?: return@forEach
+                val raw = readNovel(task) ?: return@forEach
+                val content = NovelExportText.prepare(raw, convertNovelT2S)
                 writer.write(content.volumeName.ifBlank { task.chapterName })
                 writer.write("\n\n")
                 content.blocks.forEach { block ->
@@ -308,8 +351,9 @@ class ExportManager @Inject constructor(
         rawTitle: String,
         type: ContentType,
         workCover: String,
+        convertNovelT2S: Boolean = false,
     ) {
-        val stage = File(context.cacheDir, "epub_stage_${System.currentTimeMillis()}").apply { mkdirs() }
+        val stage = tempStore.newStageDir()
         try {
             val oebps = File(stage, "OEBPS").apply { mkdirs() }
             val imagesDir = File(oebps, "images").apply { mkdirs() }
@@ -353,7 +397,8 @@ class ExportManager @Inject constructor(
                 ContentType.NOVEL -> {
                     plan.tasks.forEach { task ->
                         val dir = File(task.localDir)
-                        val content = readNovel(task) ?: return@forEach
+                        val raw = readNovel(task) ?: return@forEach
+                        val content = NovelExportText.prepare(raw, convertNovelT2S)
                         val volume = content.volumeName.ifBlank { task.chapterName }
                         val sections = NovelSectionSplitter.split(content.blocks, volume)
                         sections.forEach { section ->
@@ -473,7 +518,8 @@ class ExportManager @Inject constructor(
                     }
             }
         } finally {
-            runCatching { stage.deleteRecursively() }
+            // 无论成功、失败还是取消都整目录清理暂存；进程被杀时由启动清扫兜底
+            tempStore.discardDir(stage)
         }
     }
 

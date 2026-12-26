@@ -342,8 +342,8 @@ fun ProfileScreen(
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                     Text("下载并发数", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "同时下载的章节数（默认 8）。开太大容易失败，也会挤占浏览时的网络；" +
-                            "浏览时自动压到 2 路，下载排在后面。",
+                        "同时下载的章节数（默认 8）。阅读、详情、首页/分类/排行或应用退到后台时" +
+                            "自动压到 2 路；其余页面（含下载管理）按设定数量全速下载。",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (eink) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -389,9 +389,9 @@ fun ProfileScreen(
                     modifier = Modifier.clickable(onClick = onOpenStats),
                 )
                 ListItem(
-                    headlineContent = { Text("详情缓存") },
+                    headlineContent = { Text("缓存与临时文件") },
                     supportingContent = {
-                        Text("已缓存 ${cacheStats.count} / ${cacheStats.limit} 部 · 可调上限与一键清除")
+                        Text("已缓存 ${cacheStats.count} / ${cacheStats.limit} 部 · 临时文件清理（显示具体占用）")
                     },
                     leadingContent = { Icon(Icons.Rounded.Memory, contentDescription = null) },
                     colors = einkListColors,

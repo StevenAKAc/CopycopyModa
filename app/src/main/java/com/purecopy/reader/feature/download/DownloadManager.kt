@@ -25,6 +25,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -338,43 +340,65 @@ class ChapterDownloadWorker @AssistedInject constructor(
         val dir = File(task.localDir).apply { mkdirs() }
         dao.upsert(task.copy(status = "DOWNLOADING", errorMessage = "", updatedAt = System.currentTimeMillis()))
 
-        runCatching {
+        try {
             when (ContentType.valueOf(task.contentType)) {
                 ContentType.MANGA -> downloadManga(task, dir)
                 ContentType.NOVEL -> downloadNovel(task, dir)
             }
-        }.onSuccess {
             val fresh = dao.getById(taskId) ?: task
-            dao.upsert(
-                fresh.copy(
-                    status = "COMPLETED",
-                    downloadedCount = fresh.totalCount.coerceAtLeast(1),
-                    totalCount = fresh.totalCount.coerceAtLeast(1),
-                    updatedAt = System.currentTimeMillis(),
+            // 调度器调压/暂停/删除时取消 Worker：此时状态已由调用方写好，不要覆盖成 FAILED
+            if (fresh.status == DownloadScheduler.STATUS_DOWNLOADING) {
+                dao.upsert(
+                    fresh.copy(
+                        status = "COMPLETED",
+                        downloadedCount = fresh.totalCount.coerceAtLeast(1),
+                        totalCount = fresh.totalCount.coerceAtLeast(1),
+                        updatedAt = System.currentTimeMillis(),
+                    )
                 )
-            )
+            }
             // 一话下完立刻放行下一话，队列自己往前走
             scheduler.pump()
             return@withContext Result.success()
-        }.onFailure { err ->
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // 取消不是失败：让上层状态（PAUSED / QUEUED / 已删除）生效
+            throw e
+        } catch (err: Throwable) {
             val fresh = dao.getById(taskId) ?: task
-            dao.upsert(
-                fresh.copy(
-                    status = "FAILED",
-                    errorMessage = err.localizedMessage ?: "下载失败",
-                    updatedAt = System.currentTimeMillis(),
+            if (fresh.status == DownloadScheduler.STATUS_DOWNLOADING) {
+                dao.upsert(
+                    fresh.copy(
+                        status = "FAILED",
+                        errorMessage = err.localizedMessage ?: "下载失败",
+                        updatedAt = System.currentTimeMillis(),
+                    )
                 )
-            )
+            }
             scheduler.pump()
             return@withContext Result.failure()
         }
-        Result.success()
+    }
+
+    /**
+     * 进度落库前重新确认状态：若任务已被暂停/取消/调度器收回队列，绝不把状态覆盖回 DOWNLOADING。
+     */
+    private suspend fun updateProgress(taskId: String, total: Int, downloaded: Int) {
+        val fresh = dao.getById(taskId) ?: return
+        if (fresh.status != DownloadScheduler.STATUS_DOWNLOADING) return
+        dao.upsert(
+            fresh.copy(
+                status = DownloadScheduler.STATUS_DOWNLOADING,
+                totalCount = total,
+                downloadedCount = downloaded,
+                updatedAt = System.currentTimeMillis(),
+            )
+        )
     }
 
     private suspend fun downloadManga(task: DownloadTaskEntity, dir: File) {
         val content = source.getMangaChapterContent(task.pathWord, task.chapterId)
         val total = content.pages.size
-        dao.upsert(task.copy(status = "DOWNLOADING", totalCount = total, downloadedCount = 0))
+        updateProgress(task.taskId, total, 0)
 
         val savedPages = content.pages.mapIndexed { idx, page ->
             val outFile = File(dir, "page_${page.index}.img")
@@ -383,17 +407,12 @@ class ChapterDownloadWorker @AssistedInject constructor(
                 scheduler.paceBetweenPages()
                 downloadUrlToFile(page.imageUrl, outFile)
             }
+            // 阻塞图片下载返回后立刻检查取消，避免继续写进度/覆盖暂停状态
+            currentCoroutineContext().ensureActive()
             // Progress is written at most every [PROGRESS_STEP] pages: the old code hit
             // the database for every single page, which made the download page stutter.
             if (shouldReport(idx, total)) {
-                dao.upsert(
-                    task.copy(
-                        status = "DOWNLOADING",
-                        totalCount = total,
-                        downloadedCount = idx + 1,
-                        updatedAt = System.currentTimeMillis(),
-                    )
-                )
+                updateProgress(task.taskId, total, idx + 1)
             }
             page.copy(localPath = outFile.absolutePath)
         }
@@ -403,10 +422,11 @@ class ChapterDownloadWorker @AssistedInject constructor(
     }
 
     private suspend fun downloadNovel(task: DownloadTaskEntity, dir: File) {
-        val content = source.getNovelChapterContent(task.pathWord, task.chapterId)
+        // 落盘保存原文（不按下载时的开关转换），离线阅读与导出时再按当前开关决定简繁
+        val content = source.getNovelChapterContent(task.pathWord, task.chapterId, rawBody = true)
         val illustrations = content.blocks.filterIsInstance<NovelBlock.Illustration>()
         val total = illustrations.size + 1
-        dao.upsert(task.copy(status = "DOWNLOADING", totalCount = total, downloadedCount = 1))
+        updateProgress(task.taskId, total, 1)
 
         val imgDir = File(dir, "images").apply { mkdirs() }
         var done = 1
@@ -419,16 +439,10 @@ class ChapterDownloadWorker @AssistedInject constructor(
                     }
                     outFile.absolutePath
                 }.getOrNull()
+                currentCoroutineContext().ensureActive()
                 done++
                 if (shouldReport(done, total)) {
-                    dao.upsert(
-                        task.copy(
-                            status = "DOWNLOADING",
-                            totalCount = total,
-                            downloadedCount = done,
-                            updatedAt = System.currentTimeMillis(),
-                        )
-                    )
+                    updateProgress(task.taskId, total, done)
                 }
                 block.copy(localPath = localPath)
             } else {

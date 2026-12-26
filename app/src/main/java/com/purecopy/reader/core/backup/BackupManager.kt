@@ -15,6 +15,7 @@ import com.purecopy.reader.core.datastore.NovelPageMode
 import com.purecopy.reader.core.datastore.NovelThemePreset
 import com.purecopy.reader.core.datastore.ThemeMode
 import com.purecopy.reader.core.network.NetworkClientManager
+import com.purecopy.reader.core.storage.TempStorageRules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -157,12 +158,25 @@ class BackupManager @Inject constructor(
         )
     }
 
-    /** 把当前状态写进 filesDir/pre-merge-<ts>.json，只留最近 7 份。 */
+    /**
+     * 把当前状态写进 filesDir/pre-merge-<ts>.json，只留最近 7 份。
+     * 先写 .tmp 再改名，进程中途被杀不会留下半截 json；.tmp 由 finally 与启动清扫兜底。
+     */
     private suspend fun writePreMergeSnapshot() {
         val dir = java.io.File(appContext.filesDir, "pre-merge").apply { mkdirs() }
-        val file = java.io.File(dir, "pre-merge-${System.currentTimeMillis()}.json")
-        file.writeText(exportJson())
-        dir.listFiles()?.sortedByDescending { it.name }?.drop(7)?.forEach { it.delete() }
+        val now = System.currentTimeMillis()
+        val file = java.io.File(dir, "pre-merge-$now.json")
+        val tmp = java.io.File(dir, "pre-merge-$now.json.tmp")
+        try {
+            val text = exportJson()
+            tmp.writeText(text)
+            if (!tmp.renameTo(file)) {
+                file.writeText(text)
+            }
+        } finally {
+            if (tmp.exists()) runCatching { tmp.delete() }
+        }
+        TempStorageRules.prunePreMergeSnapshots(dir)
     }
 
     suspend fun importJson(rawJson: String): RestoreSummary {

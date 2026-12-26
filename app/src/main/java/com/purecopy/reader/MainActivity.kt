@@ -14,7 +14,8 @@ import com.purecopy.reader.core.datastore.ThemeMode
 import com.purecopy.reader.core.ui.EinkLauncherIcon
 import com.purecopy.reader.core.ui.LocalEinkMode
 import com.purecopy.reader.core.ui.theme.PureCopyTheme
-import com.purecopy.reader.feature.download.DownloadScheduler
+import com.purecopy.reader.feature.download.DownloadThrottleGate
+import com.purecopy.reader.feature.download.ExportCenter
 import com.purecopy.reader.feature.main.PureCopyRoot
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -30,11 +31,18 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalMaterial3Api::class)
 class MainActivity : ComponentActivity() {
 
+    private companion object {
+        const val NOTIFICATION_PERMISSION_REQUEST = 1001
+    }
+
     @Inject
     lateinit var appPreferences: AppPreferencesRepository
 
     @Inject
-    lateinit var downloadScheduler: DownloadScheduler
+    lateinit var downloadThrottleGate: DownloadThrottleGate
+
+    @Inject
+    lateinit var exportCenter: ExportCenter
 
     /**
      * 音量键翻页：当前页面有翻页条时（首页/书架/分类/排行/搜索/详情/目录）由它接管，
@@ -54,18 +62,34 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        // 前台：下载窗口收窄，把带宽让给浏览与阅读
-        downloadScheduler.setForeground(true)
+        // 回到前台：具体是否限速交给当前路由（首页/分类/排行/详情/阅读器限 2，其余全速）
+        downloadThrottleGate.setAppForeground(true)
     }
 
     override fun onStop() {
-        downloadScheduler.setForeground(false)
+        // 整个 App 进后台：统一切到限制 2 路，后台任务继续跑但不过度抢带宽
+        downloadThrottleGate.setAppForeground(false)
         super.onStop()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            val asked = getSharedPreferences("task_notifications", MODE_PRIVATE)
+                .getBoolean("permission_asked", false)
+            if (!asked) {
+                getSharedPreferences("task_notifications", MODE_PRIVATE).edit()
+                    .putBoolean("permission_asked", true).apply()
+                requestPermissions(
+                    arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                    NOTIFICATION_PERMISSION_REQUEST,
+                )
+            }
+        }
         setContent {
             val prefs by appPreferences.settings.collectAsState(initial = null)
             // 大屏模式：实时锁定/放开屏幕方向，不需要重启
@@ -95,7 +119,11 @@ class MainActivity : ComponentActivity() {
                     LocalRippleConfiguration provides if (eink) null else LocalRippleConfiguration.current,
                 ) {
                     Surface(modifier = Modifier.fillMaxSize()) {
-                        PureCopyRoot(einkMode = eink)
+                        PureCopyRoot(
+                            einkMode = eink,
+                            exportCenter = exportCenter,
+                            onPriorityRouteChange = { downloadThrottleGate.setPriorityRoute(it) },
+                        )
                     }
                 }
             }

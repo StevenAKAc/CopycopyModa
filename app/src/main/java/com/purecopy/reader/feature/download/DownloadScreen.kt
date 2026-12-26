@@ -143,7 +143,6 @@ data class ExportDefaults(
 data class ExportUiState(
     val group: DownloadWorkGroup? = null,
     val isExporting: Boolean = false,
-    val pendingFiles: List<ExportOutput> = emptyList(),
     val pendingFormat: ExportFormat? = null,
     /** 后台导出的进度（当前文件 / 总文件数）。 */
     val doneFiles: Int = 0,
@@ -460,92 +459,17 @@ class DownloadViewModel @Inject constructor(
                     is ExportCenter.State.Running -> _exportState.update {
                         it.copy(isExporting = true, doneFiles = st.done, totalFiles = st.total)
                     }
-                    is ExportCenter.State.Done -> {
-                        finishExport(st.outputs)
-                        exportCenter.dismiss()
-                    }
-                    is ExportCenter.State.Failed -> {
-                        _exportState.value = ExportUiState()
-                        _message.value = st.message
-                        exportCenter.dismiss()
-                    }
-                    ExportCenter.State.Idle -> Unit
+                    // 完成/失败提示由根导航统一弹出，这里只收起打包进度
+                    ExportCenter.State.Idle,
+                    is ExportCenter.State.Done,
+                    is ExportCenter.State.Failed -> _exportState.update { it.copy(isExporting = false) }
                 }
             }
         }
     }
 
-    private suspend fun finishExport(outputs: List<ExportOutput>) {
-        val format = _exportState.value.pendingFormat
-        val defaults = _exportDefaults.value
-        val defaultUri = defaults.treeUri.takeIf { defaults.useDefault && it.isNotBlank() }
-        if (defaultUri != null && format != null) {
-            val written = writeToTree(Uri.parse(defaultUri), outputs, format)
-            outputs.forEach { out -> runCatching { out.file.delete() } }
-            _exportState.value = ExportUiState()
-            _message.value = resultMessage(written, outputs, "导出失败：默认文件夹不可写，请重新选择默认路径")
-        } else {
-            _exportState.update { it.copy(isExporting = false, pendingFiles = outputs) }
-        }
-    }
-
-    /**
-     * 漫画一次可能产出多个文件（每 6 话一个 / 每卷一 个），所以选的是文件夹而不是单个文件，
-     * 这里把缓存里的成品逐个写入用户选定的目录。
-     */
-    private suspend fun writeToTree(
-        treeUri: Uri,
-        files: List<ExportOutput>,
-        format: ExportFormat,
-    ): Int = withContext(Dispatchers.IO) {
-        runCatching {
-            val resolver = context.contentResolver
-            val parentId = DocumentsContract.getTreeDocumentId(treeUri)
-            val parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentId)
-            var count = 0
-            files.forEach { out ->
-                val uri = DocumentsContract.createDocument(resolver, parent, format.mime, out.fileName)
-                    ?: return@forEach
-                resolver.openOutputStream(uri)?.use { target ->
-                    out.file.inputStream().use { it.copyTo(target) }
-                } ?: return@forEach
-                count++
-            }
-            count
-        }.getOrDefault(0)
-    }
-
-    private fun resultMessage(written: Int, files: List<ExportOutput>, failed: String): String = when {
-        written == 0 -> failed
-        files.size == 1 -> "已导出《${files.first().fileName}》，共 ${files.first().chapterCount} 话"
-        else -> "已导出 $written 个文件（共 ${files.sumOf { it.chapterCount }} 话）"
-    }
-
-    fun completeExport(treeUri: Uri) {
-        val state = _exportState.value
-        val pending = state.pendingFiles
-        if (pending.isEmpty()) return
-        val format = state.pendingFormat ?: ExportFormat.ZIP
-        viewModelScope.launch {
-            val written = writeToTree(treeUri, pending, format)
-            pending.forEach { runCatching { it.file.delete() } }
-            _exportState.value = ExportUiState()
-            _message.value = resultMessage(written, pending, "导出失败：无法写入所选文件夹")
-        }
-    }
-
-    fun cancelExport() {
-        _exportState.value.pendingFiles.forEach { runCatching { it.file.delete() } }
-        _exportState.value = ExportUiState()
-        _message.value = "已取消导出"
-    }
-
     fun consumeMessage() {
         _message.value = null
-    }
-
-    fun clearPendingExport() {
-        _exportState.update { it.copy(isExporting = false) }
     }
 }
 
@@ -603,35 +527,21 @@ fun DownloadScreen(
 
     // SAF is used instead of a hard-coded folder: it needs no storage permission on
     // any supported Android version and lets the user decide where the export lands.
-    val saveLauncher = rememberLauncherForActivityResult(
+    val defaultDirLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val uri = result.data?.data
-        if (result.resultCode == Activity.RESULT_OK && uri != null) {
-            if (pickingDefaultDir) {
-                pickingDefaultDir = false
-                viewModel.setExportDefaultDir(uri)
-                if (exportState.pendingFiles.isNotEmpty()) viewModel.completeExport(uri)
-            } else {
-                viewModel.completeExport(uri)
-            }
+        if (pickingDefaultDir && result.resultCode == Activity.RESULT_OK && uri != null) {
+            pickingDefaultDir = false
+            viewModel.setExportDefaultDir(uri)
         } else {
             pickingDefaultDir = false
-            viewModel.cancelExport()
         }
     }
-
-    LaunchedEffect(exportState.pendingFiles) {
-        if (exportState.pendingFiles.isEmpty()) return@LaunchedEffect
-        // 多个文件 → 直接选目录；单个文件也走目录，交互统一
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        runCatching { saveLauncher.launch(intent) }
-            .onFailure {
-                viewModel.cancelExport()
-                snackbarHostState.show("无法打开文件夹选择对话框")
-            }
+    // 打包进度弹窗：点「后台导出」后只收起弹窗，导出继续；完成后的提示框由根导航统一弹出
+    var exportDialogHidden by remember { mutableStateOf(false) }
+    LaunchedEffect(exportState.isExporting) {
+        if (exportState.isExporting) exportDialogHidden = false
     }
 
     val totalFailed = groups.sumOf { it.failedCount }
@@ -998,7 +908,7 @@ fun DownloadScreen(
             onPickDefault = {
                 pickingDefaultDir = true
                 runCatching {
-                    saveLauncher.launch(
+                    defaultDirLauncher.launch(
                         Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
                             addFlags(
                                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
@@ -1017,22 +927,35 @@ fun DownloadScreen(
         )
     }
 
-    if (exportState.isExporting) {
+    if (exportState.isExporting && !exportDialogHidden) {
         AlertDialog(
             onDismissRequest = {},
             title = { Text("正在打包导出…") },
             text = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        "正在生成 ${exportState.pendingFormat?.label ?: "文件"}，章节较多时需要稍等",
-                        style = MaterialTheme.typography.bodySmall,
-                        textAlign = TextAlign.Center,
-                    )
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            "正在生成 ${exportState.pendingFormat?.label ?: "文件"}，章节较多时需要稍等",
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    if (exportState.totalFiles > 0) {
+                        Spacer(Modifier.height(10.dp))
+                        LinearProgressIndicator(
+                            progress = {
+                                (exportState.doneFiles.toFloat() / exportState.totalFiles).coerceIn(0f, 1f)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             },
-            confirmButton = {},
+            confirmButton = {
+                TextButton(onClick = { exportDialogHidden = true }) { Text("后台导出") }
+            },
         )
     }
 }
@@ -1223,7 +1146,7 @@ private fun ExportFormatDialog(
     onConfirm: (ExportFormat, Int) -> Unit,
 ) {
     val options = ExportFormat.entries.filter { it.supports(group.contentType) }
-    var selected by remember(group.key) { mutableStateOf(options.first()) }
+    var selected by remember(group.key) { mutableStateOf(ExportFormat.defaultFor(group.contentType)) }
     var chaptersText by remember(group.key) { mutableStateOf("6") }
     val isMangaExport = group.contentType == ContentType.MANGA
     val chaptersPerFile = chaptersText.toIntOrNull()?.coerceIn(1, 99) ?: 6

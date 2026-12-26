@@ -100,6 +100,13 @@ class LibraryRepository @Inject constructor(
         bookshelfDao.setFolder(item.sourceId, item.contentType, item.pathWord, folderId)
     }
 
+    /** 批量移动到同一文件夹（folderId 为空串 = 书架根目录）。 */
+    suspend fun moveManyToFolder(items: List<BookshelfEntity>, folderId: String) {
+        items.forEach { item ->
+            bookshelfDao.setFolder(item.sourceId, item.contentType, item.pathWord, folderId)
+        }
+    }
+
     suspend fun getBookshelfItem(type: ContentType, pathWord: String): BookshelfEntity? =
         bookshelfDao.getItem(source.sourceId, type.name, pathWord)
 
@@ -137,6 +144,15 @@ class LibraryRepository @Inject constructor(
 
     suspend fun removeFromBookshelf(item: BookshelfEntity) {
         bookshelfDao.markDeleted(item.sourceId, item.contentType, item.pathWord)
+    }
+
+    /** 批量移出书架（只打墓碑，不影响阅读历史、进度与已下载内容）。 */
+    suspend fun removeManyFromBookshelf(items: List<BookshelfEntity>) {
+        if (items.isEmpty()) return
+        val now = System.currentTimeMillis()
+        items.forEach { item ->
+            bookshelfDao.markDeleted(item.sourceId, item.contentType, item.pathWord, now)
+        }
     }
 
     /**

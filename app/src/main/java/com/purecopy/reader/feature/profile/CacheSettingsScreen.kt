@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -45,11 +46,17 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.purecopy.reader.core.cache.DetailCache
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
+import com.purecopy.reader.core.storage.TempCleanupSummary
+import com.purecopy.reader.core.storage.TempStorageJanitor
+import com.purecopy.reader.core.storage.TempStorageReport
 import com.purecopy.reader.core.ui.LocalAppSnackbar
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import kotlin.math.roundToInt
@@ -62,12 +69,85 @@ import kotlin.math.roundToInt
 class DetailCacheSettingsViewModel @Inject constructor(
     private val detailCache: DetailCache,
     private val prefs: AppPreferencesRepository,
+    private val tempJanitor: TempStorageJanitor,
 ) : ViewModel() {
 
     val stats: StateFlow<DetailCache.CacheStats> = detailCache.stats
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
+
+    private val _tempReport = MutableStateFlow(TempStorageReport())
+    val tempReport: StateFlow<TempStorageReport> = _tempReport.asStateFlow()
+
+    private var monitorJob: Job? = null
+
+    init {
+        refreshTempReport()
+    }
+
+    /** 重新扫描临时文件/回滚快照占用（不删除）。 */
+    fun refreshTempReport() {
+        viewModelScope.launch { reloadTempReport() }
+    }
+
+    private suspend fun reloadTempReport() {
+        runCatching { tempJanitor.scan() }.onSuccess { _tempReport.value = it }
+    }
+
+    /** 页面可见期间每秒刷新，外部变化（自动清理、导出结束、其它操作）也能实时反映。 */
+    fun startMonitoring() {
+        if (monitorJob?.isActive == true) return
+        monitorJob = viewModelScope.launch {
+            while (isActive) {
+                reloadTempReport()
+                delay(POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    fun stopMonitoring() {
+        monitorJob?.cancel()
+        monitorJob = null
+    }
+
+    /** 手动清理导出临时残留与写入 .tmp（保留回滚快照与活跃导出）。 */
+    fun cleanupTempJunk() {
+        viewModelScope.launch {
+            val result = runCatching { tempJanitor.cleanupJunk() }.getOrDefault(TempCleanupSummary())
+            reloadTempReport()
+            _message.value = when {
+                result.removedEntries > 0 && result.remaining.entries > 0 ->
+                    "已清理临时文件，释放 ${formatCacheBytes(result.freedBytes)}；仍有 ${result.remaining.entries} 项未能删除，稍后自动重试"
+                result.removedEntries > 0 ->
+                    "已清理临时文件，释放 ${formatCacheBytes(result.freedBytes)}"
+                result.remaining.entries > 0 ->
+                    "仍有 ${result.remaining.entries} 项临时文件未能删除，稍后会自动重试"
+                else -> "没有可清理的临时文件"
+            }
+        }
+    }
+
+    /** 手动清空导入前回滚快照（不可恢复）。 */
+    fun clearPreMergeSnapshots() {
+        viewModelScope.launch {
+            val result = runCatching { tempJanitor.clearPreMergeSnapshots() }.getOrDefault(TempCleanupSummary())
+            reloadTempReport()
+            _message.value = when {
+                result.removedEntries > 0 && result.remaining.entries > 0 ->
+                    "已清空回滚快照，释放 ${formatCacheBytes(result.freedBytes)}；仍有 ${result.remaining.entries} 份未能删除"
+                result.removedEntries > 0 ->
+                    "已清空回滚快照，释放 ${formatCacheBytes(result.freedBytes)}"
+                result.remaining.entries > 0 ->
+                    "仍有 ${result.remaining.entries} 份回滚快照未能删除"
+                else -> "没有可清空的回滚快照"
+            }
+        }
+    }
+
+    private companion object {
+        const val POLL_INTERVAL_MS = 1_000L
+    }
 
     /**
      * 滑块拖动：只落库，不弹提示。
@@ -97,9 +177,17 @@ fun DetailCacheSettingsScreen(
     viewModel: DetailCacheSettingsViewModel = hiltViewModel(),
 ) {
     val stats by viewModel.stats.collectAsState()
+    val tempReport by viewModel.tempReport.collectAsState()
     val message by viewModel.message.collectAsState()
     val snackbar = LocalAppSnackbar.current
     var showClearConfirm by remember { mutableStateOf(false) }
+    var showClearTempConfirm by remember { mutableStateOf(false) }
+    var showClearPreMergeConfirm by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        viewModel.startMonitoring()
+        onDispose { viewModel.stopMonitoring() }
+    }
 
     LaunchedEffect(message) {
         message?.let {
@@ -116,7 +204,7 @@ fun DetailCacheSettingsScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
                     }
                 },
-                title = { Text("详情缓存") },
+                title = { Text("缓存与临时文件") },
             )
         },
     ) { innerPadding ->
@@ -201,7 +289,132 @@ fun DetailCacheSettingsScreen(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "临时文件清理",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                "待清理临时文件：${formatCacheBytes(tempReport.junk.bytes)}（${tempReport.junk.files} 个文件）",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        "导出临时残留：${formatCacheBytes(tempReport.exportTemp.bytes)}" +
+                            "（${tempReport.exportTemp.entries} 项）",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        "详情/备份写入临时文件：${formatCacheBytes(tempReport.detailWrites.bytes + tempReport.backupWrites.bytes)}" +
+                            "（${tempReport.detailWrites.files + tempReport.backupWrites.files} 个）",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "包括进程中断遗留的导出成品/EPUB 暂存，以及缓存/备份写盘中断残留的 .tmp；" +
+                            "正在导出或等待选择保存位置的目录受保护，不会误删。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { showClearTempConfirm = true },
+                        enabled = tempReport.junk.entries > 0,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.DeleteSweep, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("清理临时文件")
+                    }
+                }
+            }
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        "导入前回滚快照：${formatCacheBytes(tempReport.preMergeSnapshots.bytes)}" +
+                            "（${tempReport.preMergeSnapshots.files} 份）",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "每次合并导入前自动保留的恢复点，最多 7 份；清空后将无法回滚之前的合并导入。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { showClearPreMergeConfirm = true },
+                        enabled = tempReport.preMergeSnapshots.files > 0,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.DeleteSweep, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("清空回滚快照")
+                    }
+                }
+            }
+            Text(
+                "合计可手动清理：${formatCacheBytes(tempReport.totalBytes)}（${tempReport.totalFiles} 个文件）",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
+    }
+
+    if (showClearTempConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearTempConfirm = false },
+            icon = { Icon(Icons.Rounded.DeleteSweep, contentDescription = null) },
+            title = { Text("清理临时文件？") },
+            text = {
+                Text(
+                    "将删除导出临时残留与写入中断的临时文件，预计释放 " +
+                        "${formatCacheBytes(tempReport.junk.bytes)}（${tempReport.junk.files} 个文件）。" +
+                        "不影响书架、阅读进度、离线下载与已保存的导出内容。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearTempConfirm = false
+                    viewModel.cleanupTempJunk()
+                }) {
+                    Text("确认清理", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearTempConfirm = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showClearPreMergeConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearPreMergeConfirm = false },
+            icon = { Icon(Icons.Rounded.DeleteSweep, contentDescription = null) },
+            title = { Text("清空导入前回滚快照？") },
+            text = {
+                Text(
+                    "将删除 ${tempReport.preMergeSnapshots.files} 份导入前快照，释放 " +
+                        "${formatCacheBytes(tempReport.preMergeSnapshots.bytes)}；清空后无法回滚之前的合并导入。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearPreMergeConfirm = false
+                    viewModel.clearPreMergeSnapshots()
+                }) {
+                    Text("确认清空", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearPreMergeConfirm = false }) { Text("取消") }
+            },
+        )
     }
 
     if (showClearConfirm) {

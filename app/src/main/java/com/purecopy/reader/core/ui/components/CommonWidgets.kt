@@ -2,6 +2,7 @@ package com.purecopy.reader.core.ui.components
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,9 +18,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BrokenImage
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
@@ -108,6 +111,8 @@ fun WorkGridCard(
     badgeText: String? = null,
     showUpdateDot: Boolean = false,
     onLongClick: (() -> Unit)? = null,
+    /** 批量选择模式下的选中态（描边 + 左上角勾选圆标） */
+    selected: Boolean = false,
 ) {
     val eink = com.purecopy.reader.core.ui.LocalEinkMode.current
     val placeholderColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -119,10 +124,25 @@ fun WorkGridCard(
             .fillMaxWidth()
             // 墨水屏：卡片填满整行高度，避免行内留下一条空白
             .then(if (eink) Modifier.fillMaxHeight() else Modifier)
+            .then(
+                if (selected) {
+                    Modifier.border(
+                        width = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = RoundedCornerShape(10.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            containerColor = if (selected) {
+                MaterialTheme.colorScheme.secondaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            },
         ),
     ) {
         Column(modifier = if (eink) Modifier.fillMaxSize() else Modifier) {
@@ -189,6 +209,25 @@ fun WorkGridCard(
                         containerColor = MaterialTheme.colorScheme.error,
                     ) {
                         Text("更")
+                    }
+                }
+
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(5.dp)
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "已选中",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(15.dp),
+                        )
                     }
                 }
 

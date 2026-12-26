@@ -1,6 +1,12 @@
 package com.purecopy.reader.feature.main
 
+import android.app.Activity
+import android.content.Intent
 import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
@@ -26,6 +32,8 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableLongStateOf
@@ -57,6 +65,7 @@ import com.purecopy.reader.feature.bookshelf.BookshelfScreen
 import com.purecopy.reader.feature.category.CategoryScreen
 import com.purecopy.reader.feature.detail.DetailScreen
 import com.purecopy.reader.feature.download.DownloadScreen
+import com.purecopy.reader.feature.download.ExportCenter
 import com.purecopy.reader.feature.home.HomeScreen
 import com.purecopy.reader.feature.home.HomeSectionMoreScreen
 import com.purecopy.reader.feature.profile.BackupWebDavScreen
@@ -121,10 +130,36 @@ private val TopLevelTabs = listOf(
 )
 
 @Composable
-fun PureCopyRoot(einkMode: Boolean = false) {
+fun PureCopyRoot(
+    einkMode: Boolean = false,
+    exportCenter: ExportCenter,
+    onPriorityRouteChange: (Boolean) -> Unit = {},
+) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
+
+    // 让带宽给前台：阅读、详情、首页/分类/排行三个一级界面时下载压到 2 路；其他页面（含下载管理）全速
+    val priorityRoute = currentDestination?.let { dest ->
+        dest.hasRoute(HomeRoute::class) ||
+            dest.hasRoute(CategoryRoute::class) ||
+            dest.hasRoute(RankRoute::class) ||
+            dest.hasRoute(DetailRoute::class) ||
+            dest.hasRoute(MangaReaderRoute::class) ||
+            dest.hasRoute(NovelReaderRoute::class)
+    } ?: true
+    LaunchedEffect(priorityRoute) { onPriorityRouteChange(priorityRoute) }
+
+    // 后台导出的完成提示框挂在根导航上：切走页面 / 从后台回来也能看到
+    val exportState by exportCenter.state.collectAsState()
+    val exportTreeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val uri = result.data?.data
+        if (result.resultCode == Activity.RESULT_OK && uri != null) {
+            exportCenter.savePendingToTree(uri)
+        }
+    }
 
     // 全局横幅宿主：页面切换时不随页面销毁，倒计时不会「暂停后重来」
     val snackbarHostState = remember { SnackbarHostState() }
@@ -370,4 +405,50 @@ fun PureCopyRoot(einkMode: Boolean = false) {
             }
         }
     }
+    val exportPrompt = exportState
+    if (exportPrompt is ExportCenter.State.Done) {
+        val dismiss: (@Composable () -> Unit)? = if (exportPrompt.needsFolder) {
+            {
+                TextButton(onClick = { exportCenter.cancelPendingSave() }) { Text("取消") }
+            }
+        } else null
+        AlertDialog(
+            onDismissRequest = {
+                if (exportPrompt.needsFolder) exportCenter.cancelPendingSave() else exportCenter.acknowledge()
+            },
+            title = { Text(if (exportPrompt.needsFolder) "导出打包完成" else "导出完成") },
+            text = { Text(exportPrompt.message) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (exportPrompt.needsFolder) {
+                            runCatching {
+                                exportTreeLauncher.launch(
+                                    Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                                        addFlags(
+                                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                                        )
+                                    },
+                                )
+                            }.onFailure { exportCenter.cancelPendingSave() }
+                        } else {
+                            exportCenter.acknowledge()
+                        }
+                    },
+                ) { Text(if (exportPrompt.needsFolder) "选择文件夹" else "确定") }
+            },
+            dismissButton = dismiss,
+        )
+    } else if (exportPrompt is ExportCenter.State.Failed) {
+        AlertDialog(
+            onDismissRequest = { exportCenter.acknowledge() },
+            title = { Text("导出失败") },
+            text = { Text(exportPrompt.message) },
+            confirmButton = {
+                TextButton(onClick = { exportCenter.acknowledge() }) { Text("确定") }
+            },
+        )
+    }
+
 }

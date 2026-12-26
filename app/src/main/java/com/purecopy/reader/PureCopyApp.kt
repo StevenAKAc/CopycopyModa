@@ -12,6 +12,8 @@ import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import com.purecopy.reader.core.network.NetworkClientManager
+import com.purecopy.reader.core.storage.TempStorageJanitor
+import com.purecopy.reader.feature.download.TaskNotificationCenter
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
 
@@ -23,6 +25,20 @@ class PureCopyApp : Application(), Configuration.Provider, SingletonImageLoader.
 
     @Inject
     lateinit var networkClientManager: NetworkClientManager
+
+    @Inject
+    lateinit var taskNotificationCenter: TaskNotificationCenter
+
+    @Inject
+    lateinit var tempStorageJanitor: TempStorageJanitor
+
+    override fun onCreate() {
+        super.onCreate()
+        // 进程一起来就清理上次被杀进程遗留的临时文件（导出/EPUB 暂存、详情与备份写入 .tmp，含旧版本残留）
+        tempStorageJanitor.autoCleanupOnStartup()
+        // 进程一起来就接上任务通知：WorkManager 在后台拉起进程时也能显示进度/完成
+        taskNotificationCenter.start()
+    }
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()

@@ -753,7 +753,7 @@ fun NovelReaderScreen(
                                     ),
                             ) {
                                 Text(
-                                    text = rawContent.volumeName,
+                                    text = ChineseConverter.toSimplified(rawContent.volumeName, settings.convertTraditionalToSimplified),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = textColor.copy(alpha = 0.55f),
                                     maxLines = 1,
@@ -821,7 +821,7 @@ fun NovelReaderScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(workTitle, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            rawContent?.volumeName.orEmpty(),
+                            ChineseConverter.toSimplified(rawContent?.volumeName.orEmpty(), settings.convertTraditionalToSimplified),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

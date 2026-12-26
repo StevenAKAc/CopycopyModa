@@ -73,9 +73,14 @@ interface ContentSource {
         chapterId: String,
     ): MangaChapterContent
 
+    /**
+     * @param rawBody true 时返回未经繁简转换的原文（下载落盘用，导出/阅读时再按开关转换）；
+     *         false 时按当前设置转换（在线阅读/预取用）。
+     */
     suspend fun getNovelChapterContent(
         pathWord: String,
         volumeId: String,
+        rawBody: Boolean = false,
     ): NovelChapterContent
 
     suspend fun login(

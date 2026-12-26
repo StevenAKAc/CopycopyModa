@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <application
         android:name=".PureCopyApp"
@@ -24,6 +26,16 @@
             android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:theme="@style/Theme.PureCopy" />
+
+        <!-- 下载/导出后台任务前台服务：保证退出界面或切到系统后台时任务继续 -->
+        <service
+            android:name=".feature.download.TaskForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <receiver
+            android:name=".feature.download.TaskDismissReceiver"
+            android:exported="false" />
 
         <!-- 默认彩色图标入口；与墨水屏入口二选一，由 EinkLauncherIcon 随设置切换 -->
         <activity-alias

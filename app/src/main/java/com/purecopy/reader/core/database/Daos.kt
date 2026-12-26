@@ -204,7 +204,8 @@ interface DownloadTaskDao {
     @Query("SELECT * FROM download_tasks WHERE status = 'COMPLETED'")
     suspend fun getCompleted(): List<DownloadTaskEntity>
 
-    @Query("SELECT * FROM download_tasks WHERE status IN ('FAILED', 'PAUSED') ORDER BY createdAt ASC")
+    /** 只取网络失败的任务；用户主动暂停的不算失败，不能被「一键重下」顺带恢复。 */
+    @Query("SELECT * FROM download_tasks WHERE status = 'FAILED' ORDER BY createdAt ASC")
     suspend fun getFailed(): List<DownloadTaskEntity>
 
     /** 排队中的任务，按入队顺序取前 N 个：并发窗口就是靠它一批批放行。 */
@@ -213,6 +214,10 @@ interface DownloadTaskDao {
 
     @Query("SELECT COUNT(*) FROM download_tasks WHERE status = :status")
     suspend fun countByStatus(status: String): Int
+
+    /** 调度器调压用：取当前正在跑的章节（按入队顺序，决定保留哪几条）。 */
+    @Query("SELECT * FROM download_tasks WHERE status = :status ORDER BY createdAt ASC")
+    suspend fun getByStatus(status: String): List<DownloadTaskEntity>
 
     @Query("SELECT * FROM download_tasks WHERE taskId IN (:ids)")
     suspend fun getByIds(ids: List<String>): List<DownloadTaskEntity>

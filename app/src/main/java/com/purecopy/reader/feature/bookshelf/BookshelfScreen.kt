@@ -24,6 +24,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CreateNewFolder
@@ -217,17 +219,17 @@ class BookshelfViewModel @Inject constructor(
 
     fun selectFolder(folderId: String?) = filter.update { it.copy(folderId = folderId) }
 
-    fun createFolder(name: String, moveItem: BookshelfEntity? = null) {
+    fun createFolder(name: String, moveItems: List<BookshelfEntity> = emptyList()) {
         viewModelScope.launch {
             runCatching { libraryRepository.createFolder(_uiState.value.contentType, name) }
                 .onSuccess { folder ->
-                    if (moveItem != null) libraryRepository.moveToFolder(moveItem, folder.id)
+                    if (moveItems.isNotEmpty()) libraryRepository.moveManyToFolder(moveItems, folder.id)
                     _uiState.update {
                         it.copy(
-                            message = if (moveItem != null) {
-                                "已创建「${folder.name}」并移入"
-                            } else {
-                                "已创建文件夹「${folder.name}」"
+                            message = when {
+                                moveItems.isEmpty() -> "已创建文件夹「${folder.name}」"
+                                moveItems.size == 1 -> "已创建「${folder.name}」并移入"
+                                else -> "已创建「${folder.name}」并移入 ${moveItems.size} 部作品"
                             },
                         )
                     }
@@ -262,6 +264,42 @@ class BookshelfViewModel @Inject constructor(
             _uiState.update {
                 it.copy(message = if (folderId.isBlank()) "已移出文件夹" else "已移入「${name ?: "文件夹"}」")
             }
+        }
+    }
+
+    fun batchMoveToFolder(items: List<BookshelfEntity>, folderId: String) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { libraryRepository.moveManyToFolder(items, folderId) }
+                .onSuccess {
+                    val name = folders.value.firstOrNull { it.id == folderId }?.name
+                    _uiState.update {
+                        it.copy(
+                            message = when {
+                                folderId.isBlank() -> "已将 ${items.size} 部作品移回书架根目录"
+                                else -> "已将 ${items.size} 部作品移入「${name ?: "文件夹"}」"
+                            },
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(message = err.localizedMessage ?: "批量移动失败") }
+                }
+        }
+    }
+
+    fun batchRemoveFromBookshelf(items: List<BookshelfEntity>) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { libraryRepository.removeManyFromBookshelf(items) }
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(message = "已将 ${items.size} 部作品移出书架")
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(message = err.localizedMessage ?: "批量移出书架失败") }
+                }
         }
     }
 
@@ -329,6 +367,29 @@ fun BookshelfScreen(
     var folderDialog by remember { mutableStateOf<FolderDialogTarget?>(null) }
     var moveTarget by remember { mutableStateOf<BookshelfEntity?>(null) }
 
+    // 批量操作：多选书架里的作品，统一移动文件夹或移出书架
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedKeys by remember { mutableStateOf(setOf<String>()) }
+    var showBatchMoveSheet by remember { mutableStateOf(false) }
+    var showBatchRemoveConfirm by remember { mutableStateOf(false) }
+    fun shelfKey(item: BookshelfEntity): String = "${item.sourceId}|${item.contentType}|${item.pathWord}"
+    fun toggleSelected(item: BookshelfEntity) {
+        val key = shelfKey(item)
+        selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
+    }
+    fun exitSelection() {
+        selectionMode = false
+        selectedKeys = emptySet()
+        showBatchMoveSheet = false
+        showBatchRemoveConfirm = false
+    }
+    val selectedItems = shelfItems.filter { shelfKey(it) in selectedKeys }
+    LaunchedEffect(state.contentType) { exitSelection() }
+    LaunchedEffect(shelfItems) {
+        val visible = shelfItems.map { shelfKey(it) }.toSet()
+        if (selectedKeys.any { it !in visible }) selectedKeys = selectedKeys.intersect(visible)
+    }
+
     LaunchedEffect(state.message) {
         state.message?.let {
             snackbarHostState.show(it)
@@ -346,6 +407,17 @@ fun BookshelfScreen(
                     )
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            if (selectionMode) exitSelection() else selectionMode = true
+                        },
+                        enabled = shelfItems.isNotEmpty(),
+                    ) {
+                        Icon(
+                            imageVector = if (selectionMode) Icons.Rounded.Close else Icons.Rounded.Checklist,
+                            contentDescription = if (selectionMode) "退出批量选择" else "批量选择",
+                        )
+                    }
                     IconButton(onClick = {
                         showSearch = !showSearch
                         if (!showSearch) viewModel.updateQuery("")
@@ -392,6 +464,50 @@ fun BookshelfScreen(
                     }
                 },
             )
+        },
+        bottomBar = {
+            if (selectionMode) {
+                Surface(tonalElevation = 3.dp) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (selectedKeys.isEmpty()) "点选作品后可批量操作" else "已选 ${selectedKeys.size} 部作品",
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = {
+                                    val allKeys = shelfItems.map { shelfKey(it) }.toSet()
+                                    selectedKeys = if (allKeys.isNotEmpty() && selectedKeys.size >= allKeys.size) {
+                                        emptySet()
+                                    } else {
+                                        allKeys
+                                    }
+                                },
+                            ) {
+                                val allKeys = shelfItems.map { shelfKey(it) }.toSet()
+                                Text(if (allKeys.isNotEmpty() && selectedKeys.size >= allKeys.size) "全不选" else "全选")
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = { showBatchMoveSheet = true },
+                                enabled = selectedItems.isNotEmpty(),
+                            ) { Text("移动到文件夹") }
+                            TextButton(
+                                onClick = { showBatchRemoveConfirm = true },
+                                enabled = selectedItems.isNotEmpty(),
+                            ) { Text("取消收藏", color = MaterialTheme.colorScheme.error) }
+                            Spacer(Modifier.weight(1f))
+                            TextButton(onClick = { exitSelection() }) { Text("完成") }
+                        }
+                    }
+                }
+            }
         },
     ) { innerPadding ->
         Column(
@@ -469,6 +585,7 @@ fun BookshelfScreen(
                             item.remoteLatestChapterName.isNotBlank() -> "最新 ${item.remoteLatestChapterName}"
                             else -> ""
                         }
+                        val itemKey = shelfKey(item)
                         WorkGridCard(
                             work = com.purecopy.reader.domain.model.WorkSummary(
                                 sourceId = item.sourceId,
@@ -481,8 +598,13 @@ fun BookshelfScreen(
                                 lastChapterName = progressCaption.ifBlank { null },
                             ),
                             showUpdateDot = item.hasUpdate,
-                            onClick = { onOpenDetail(type, item.pathWord) },
-                            onLongClick = { moveTarget = item },
+                            selected = itemKey in selectedKeys,
+                            onClick = {
+                                if (selectionMode) toggleSelected(item) else onOpenDetail(type, item.pathWord)
+                            },
+                            onLongClick = {
+                                if (selectionMode) toggleSelected(item) else moveTarget = item
+                            },
                         )
                     }
                 } else {
@@ -504,6 +626,7 @@ fun BookshelfScreen(
                                 item.remoteLatestChapterName.isNotBlank() -> "最新 ${item.remoteLatestChapterName}"
                                 else -> ""
                             }
+                            val itemKey = shelfKey(item)
                             WorkGridCard(
                                 work = WorkSummary(
                                     sourceId = item.sourceId,
@@ -516,8 +639,13 @@ fun BookshelfScreen(
                                     lastChapterName = progressCaption.ifBlank { null },
                                 ),
                                 showUpdateDot = item.hasUpdate,
-                                onClick = { onOpenDetail(type, item.pathWord) },
-                                onLongClick = { moveTarget = item },
+                                selected = itemKey in selectedKeys,
+                                onClick = {
+                                    if (selectionMode) toggleSelected(item) else onOpenDetail(type, item.pathWord)
+                                },
+                                onLongClick = {
+                                    if (selectionMode) toggleSelected(item) else moveTarget = item
+                                },
                             )
                         }
                     }
@@ -638,7 +766,7 @@ fun BookshelfScreen(
                     selected = false,
                     icon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null) },
                     onClick = {
-                        folderDialog = FolderDialogTarget.Create(target)
+                        folderDialog = FolderDialogTarget.Create(listOf(target))
                         moveTarget = null
                     },
                 )
@@ -647,13 +775,80 @@ fun BookshelfScreen(
         }
     }
 
+    if (showBatchMoveSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showBatchMoveSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                Text(
+                    text = "将 ${selectedItems.size} 部作品移动到…",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Spacer(Modifier.height(6.dp))
+                FolderRow(
+                    label = "书架根目录",
+                    selected = false,
+                    onClick = {
+                        viewModel.batchMoveToFolder(selectedItems, "")
+                        exitSelection()
+                    },
+                )
+                folders.forEach { folder ->
+                    FolderRow(
+                        label = folder.name,
+                        selected = false,
+                        onClick = {
+                            viewModel.batchMoveToFolder(selectedItems, folder.id)
+                            exitSelection()
+                        },
+                    )
+                }
+                FolderRow(
+                    label = "新建文件夹并移入…",
+                    selected = false,
+                    icon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null) },
+                    onClick = {
+                        folderDialog = FolderDialogTarget.Create(selectedItems)
+                        showBatchMoveSheet = false
+                    },
+                )
+                Spacer(Modifier.height(20.dp))
+            }
+        }
+    }
+
+    if (showBatchRemoveConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBatchRemoveConfirm = false },
+            title = { Text("将 ${selectedItems.size} 部作品移出书架？") },
+            text = {
+                Text("仅取消书架收藏；阅读历史、阅读进度与已下载的离线内容都会保留。")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.batchRemoveFromBookshelf(selectedItems)
+                        exitSelection()
+                    },
+                ) {
+                    Text("移出书架", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchRemoveConfirm = false }) { Text("取消") }
+            },
+        )
+    }
+
     when (val target = folderDialog) {
         is FolderDialogTarget.Create -> FolderNameDialog(
             title = "新建文件夹",
             initial = "",
             onDismiss = { folderDialog = null },
             onConfirm = {
-                viewModel.createFolder(it, target.moveItem)
+                viewModel.createFolder(it, target.moveItems)
+                if (target.moveItems.isNotEmpty() && selectionMode) exitSelection()
                 folderDialog = null
             },
         )
@@ -892,6 +1087,6 @@ private fun FolderManageDialog(
 }
 
 private sealed interface FolderDialogTarget {
-    data class Create(val moveItem: BookshelfEntity? = null) : FolderDialogTarget
+    data class Create(val moveItems: List<BookshelfEntity> = emptyList()) : FolderDialogTarget
     data class Manage(val folder: BookshelfFolderEntity) : FolderDialogTarget
 }

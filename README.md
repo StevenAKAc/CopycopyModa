@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Platform-Android%208.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.0-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin 2.0" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose%20M3-4285F4?logo=jetpackcompose&logoColor=white" alt="Compose M3" />
-  <img src="https://img.shields.io/badge/Version-v1.6.3-blue" alt="v1.6.3" />
+  <img src="https://img.shields.io/badge/Version-v1.6.4-blue" alt="v1.6.4" />
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License" />
 </p>
 
@@ -46,7 +46,8 @@
 - **本地书架、追更、离线与同步**：
   - 免登录即可本地收藏与记录进度，也支持可选登录拷贝账号一键导入官方收藏夹。
   - 支持书架下拉限流追更检查（红点提醒）、WorkManager 后台批量离线下载（断网可读），以及本地 JSON 备份与 WebDAV（坚果云 / Alist / Nextcloud）云端智能合并。
-  - ＋ 离线内容可导出为 ZIP / EPUB / TXT；书架支持文件夹分类；下载管理支持本地搜索、类型筛选与多种排序
+  - ＋ 离线内容可导出为 ZIP / EPUB / TXT（默认 EPUB，支持后台导出、完成提示与临时文件自动清理 + 手动清理入口实时显示占用大小）；书架支持文件夹分类与**批量移动/取消收藏**；下载管理支持本地搜索、类型筛选与多种排序
+  - ＋ 下载/导出统一系统通知（总进度条、完成通知逐个保留、自动分组折叠）与前台服务保活；阅读/详情/首页/分类/排行及后台时下载自动限 2 路，其余页面全速
 
 ### 相对上游的改动
 
