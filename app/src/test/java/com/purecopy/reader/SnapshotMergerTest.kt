@@ -56,6 +56,36 @@ class SnapshotMergerTest {
     }
 
     @Test
+    fun `迁移回归：远端新会话ID与本地冲突时不丢失且增量归零`() {
+        // 旧设备自增 id 为 1、2；新设备本地已有 id=1 的另一条会话
+        val local = listOf(
+            session(t0, t0 + 30_000, 30_000, id = 1),
+            session(t0 + day, t0 + day + 20_000, 20_000, id = 2),
+        )
+        val remote = listOf(
+            // 同一 sid（应保留本地 id=1，但采用远端更长时长）
+            session(t0, t0 + 60_000, 60_000, id = 1),
+            // 新 sid，但旧设备 id 也正好是 2（与本地另一条撞号）——旧逻辑会整条丢掉
+            session(t0 + 2 * day, t0 + 2 * day + 50_000, 50_000, id = 2),
+            // 另一个新 sid，旧 id=1（与本地 id=1 撞号）
+            session(t0 + 3 * day, t0 + 3 * day + 40_000, 40_000, id = 1),
+        )
+        val (merged, _) = SnapshotMerger.mergeSessions(local, remote)
+        assertEquals(4, merged.size)
+        // 同 sid 覆盖本地记录，保持本地 id
+        val updated = merged.single { it.startedAt == t0 }
+        assertEquals(1L, updated.id)
+        assertEquals(60_000L, updated.durationMillis)
+        // 两条远端新增会话 id 必须归零，交由目标数据库重新生成，不能与本地 id=1/2 冲突
+        val added = merged.filter { it.startedAt >= t0 + 2 * day }
+        assertEquals(2, added.size)
+        assertTrue(added.all { it.id == 0L })
+        assertEquals(listOf(50_000L, 40_000L), added.sortedBy { it.startedAt }.map { it.durationMillis })
+        // 本地原有两条都保留
+        assertTrue(merged.any { it.startedAt == t0 + day && it.id == 2L })
+    }
+
+    @Test
     fun `异常会话被丢弃且不污染统计`() {
         val bad = listOf(
             session(t0, t0 - 1000, 5000),                 // 结束早于开始

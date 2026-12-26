@@ -290,6 +290,10 @@ interface ReadingSessionDao {
     @Insert
     suspend fun insertAll(sessions: List<ReadingSessionEntity>)
 
+    /** 恢复合并用：已有本地会话（带本地 id）可被远端更完整的同会话覆盖；新会话 id=0 由数据库生成。 */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(sessions: List<ReadingSessionEntity>)
+
     @Query("SELECT COUNT(*) FROM reading_sessions")
     suspend fun count(): Int
 

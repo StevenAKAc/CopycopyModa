@@ -232,7 +232,8 @@ class LibraryRepository @Inject constructor(
 
     suspend fun importReadingSessions(sessions: List<ReadingSessionEntity>) {
         if (sessions.isEmpty()) return
-        sessionDao.insertAll(sessions)
+        // 外部导入的会话不沿用来源设备的自增主键，避免与本地已有会话 id 冲突
+        sessionDao.insertAll(sessions.map { it.copy(id = 0L) })
     }
 
     suspend fun deleteHistory(type: ContentType, pathWord: String) {

@@ -5,17 +5,20 @@ import com.purecopy.reader.core.database.BookshelfDao
 import com.purecopy.reader.core.database.BookshelfFolderDao
 import com.purecopy.reader.core.database.BookshelfFolderEntity
 import com.purecopy.reader.core.database.BookshelfEntity
+import com.purecopy.reader.core.database.PureCopyDatabase
 import com.purecopy.reader.core.database.ReadingSessionDao
 import com.purecopy.reader.core.database.ReadingSessionEntity
 import com.purecopy.reader.core.database.ReadingHistoryDao
 import com.purecopy.reader.core.database.ReadingHistoryEntity
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
+import com.purecopy.reader.core.datastore.AppSettings
 import com.purecopy.reader.core.datastore.MangaReadMode
 import com.purecopy.reader.core.datastore.NovelPageMode
 import com.purecopy.reader.core.datastore.NovelThemePreset
 import com.purecopy.reader.core.datastore.ThemeMode
 import com.purecopy.reader.core.network.NetworkClientManager
 import com.purecopy.reader.core.storage.TempStorageRules
+import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -58,21 +61,9 @@ data class BackupPreferencesSnapshot(
     val bookshelfOnlyUpdate: Boolean = false,
 )
 
-@Serializable
-data class PureCopyBackupPayload(
-    val schemaVersion: Int = 1,
-    val exportedAt: Long = System.currentTimeMillis(),
-    val bookshelf: List<BookshelfEntity> = emptyList(),
-    /** 书架文件夹结构（v2 起）：没有它，恢复后书会指向不存在的文件夹。 */
-    val folders: List<BookshelfFolderEntity> = emptyList(),
-    val history: List<ReadingHistoryEntity> = emptyList(),
-    /** v3 起：阅读时长会话（唯一时间来源），没有它恢复后统计会归零 */
-    val readingSessions: List<ReadingSessionEntity> = emptyList(),
-    val preferences: BackupPreferencesSnapshot = BackupPreferencesSnapshot(),
-)
-
 data class RestoreSummary(
     val sessionsMerged: Int = 0,
+    val sessionsUpdated: Int = 0,
     val bookshelfMerged: Int,
     val historyMerged: Int,
     val foldersMerged: Int = 0,
@@ -87,12 +78,17 @@ class BackupManager @Inject constructor(
     private val sessionDao: ReadingSessionDao,
     private val prefs: AppPreferencesRepository,
     private val clientManager: NetworkClientManager,
+    private val database: PureCopyDatabase,
 ) {
-    /** 备份里只带最近 2 年的会话，避免文件无限增长 */
-    private val SESSION_RETENTION_CUTOFF = System.currentTimeMillis() - 730L * 24 * 3600 * 1000
-
+    /** 解析旧备份（可能带缩进）与加密外层；宽容未知字段。 */
     private val json = Json {
-        prettyPrint = true
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    /** 新备份写出：紧凑 JSON + 唯一主键结构，尽量减小体积。 */
+    private val encodeJson = Json {
+        prettyPrint = false
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
@@ -100,37 +96,48 @@ class BackupManager @Inject constructor(
     suspend fun exportJson(): String {
         val settings = prefs.current()
         val payload = PureCopyBackupPayload(
-            schemaVersion = 3,
+            schemaVersion = BackupSnapshotCodec.SCHEMA_V4,
             exportedAt = System.currentTimeMillis(),
-            bookshelf = bookshelfDao.getAllWithDeleted(),
+            preferences = snapshotPreferences(settings),
             folders = folderDao.getAllWithDeleted(),
-            history = historyDao.getAllWithDeleted(),
-            readingSessions = sessionDao.getAll().filter { it.startedAt >= SESSION_RETENTION_CUTOFF },
-            preferences = BackupPreferencesSnapshot(
-                themeMode = settings.themeMode,
-                dynamicColor = settings.dynamicColor,
-                convertTraditionalToSimplified = settings.convertTraditionalToSimplified,
-                novelConvertT2S = settings.novelConvertT2S,
-                mangaReadMode = settings.mangaReadMode,
-                novelPageMode = settings.novelPageMode,
-                novelTheme = settings.novelTheme,
-                novelFontSizeSp = settings.novelFontSizeSp,
-                novelLineHeightMultiplier = settings.novelLineHeightMultiplier,
-                mangaVolumeKeyTurn = settings.mangaVolumeKeyTurn,
-                mangaKeepScreenOn = settings.mangaKeepScreenOn,
-                mangaShowStatusBar = settings.mangaShowStatusBar,
-                mangaDoublePage = settings.mangaDoublePage,
-                novelParagraphSpacingDp = settings.novelParagraphSpacingDp,
-                novelHorizontalPaddingDp = settings.novelHorizontalPaddingDp,
-                novelUseSerifFont = settings.novelUseSerifFont,
-                novelFontWeight = settings.novelFontWeight,
-                novelVolumeKeyTurn = settings.novelVolumeKeyTurn,
-                bookshelfSort = settings.bookshelfSort,
-                bookshelfSortAsc = settings.bookshelfSortAsc,
-                bookshelfOnlyUpdate = settings.bookshelfOnlyUpdate,
+            works = BackupSnapshotCodec.buildWorks(
+                shelf = bookshelfDao.getAllWithDeleted(),
+                history = historyDao.getAllWithDeleted(),
+                sessions = sessionDao.getAll(),
             ),
         )
-        return json.encodeToString(payload)
+        val raw = encodeJson.encodeToString(PureCopyBackupPayload.serializer(), payload)
+        return if (settings.backupEncrypt) BackupCrypto.encrypt(raw) else raw
+    }
+
+    private fun snapshotPreferences(settings: AppSettings) = BackupPreferencesSnapshot(
+        themeMode = settings.themeMode,
+        dynamicColor = settings.dynamicColor,
+        convertTraditionalToSimplified = settings.convertTraditionalToSimplified,
+        novelConvertT2S = settings.novelConvertT2S,
+        mangaReadMode = settings.mangaReadMode,
+        novelPageMode = settings.novelPageMode,
+        novelTheme = settings.novelTheme,
+        novelFontSizeSp = settings.novelFontSizeSp,
+        novelLineHeightMultiplier = settings.novelLineHeightMultiplier,
+        mangaVolumeKeyTurn = settings.mangaVolumeKeyTurn,
+        mangaKeepScreenOn = settings.mangaKeepScreenOn,
+        mangaShowStatusBar = settings.mangaShowStatusBar,
+        mangaDoublePage = settings.mangaDoublePage,
+        novelParagraphSpacingDp = settings.novelParagraphSpacingDp,
+        novelHorizontalPaddingDp = settings.novelHorizontalPaddingDp,
+        novelUseSerifFont = settings.novelUseSerifFont,
+        novelFontWeight = settings.novelFontWeight,
+        novelVolumeKeyTurn = settings.novelVolumeKeyTurn,
+        bookshelfSort = settings.bookshelfSort,
+        bookshelfSortAsc = settings.bookshelfSortAsc,
+        bookshelfOnlyUpdate = settings.bookshelfOnlyUpdate,
+    )
+
+    /** 导入/预演统一入口：自动识别加密外壳并解密，再解析 v4 或旧版平铺结构。 */
+    private fun decodePayload(rawJson: String): PureCopyBackupPayload {
+        val plain = BackupCrypto.decryptIfNeeded(rawJson)
+        return json.decodeFromString(PureCopyBackupPayload.serializer(), plain)
     }
 
     /**
@@ -138,15 +145,16 @@ class BackupManager @Inject constructor(
      * 与 [importJson] 共用同一套规则，避免「预演说一套、真做另一套」。
      */
     suspend fun previewMerge(rawJson: String): SnapshotMerger.Report = withContext(Dispatchers.IO) {
-        val payload = json.decodeFromString<PureCopyBackupPayload>(rawJson)
+        val payload = decodePayload(rawJson)
+        val snapshot = BackupSnapshotCodec.expand(payload)
         val (folders, _) = SnapshotMerger.mergeFolders(folderDao.getAllWithDeleted(), payload.folders)
         val (_, bookReport) = SnapshotMerger.mergeBookshelf(
             local = bookshelfDao.getAllWithDeleted(),
-            remote = payload.bookshelf,
+            remote = snapshot.shelf,
             validFolderIds = folders.filter { it.deletedAt == 0L }.map { it.id }.toSet(),
         )
-        val (_, historyReport) = SnapshotMerger.mergeHistory(historyDao.getAllWithDeleted(), payload.history)
-        val (_, sessionReport) = SnapshotMerger.mergeSessions(sessionDao.getAll(), payload.readingSessions)
+        val (_, historyReport) = SnapshotMerger.mergeHistory(historyDao.getAllWithDeleted(), snapshot.history)
+        val (_, sessionReport) = SnapshotMerger.mergeSessions(sessionDao.getAll(), snapshot.sessions)
         bookReport.copy(
             historyAdded = historyReport.historyAdded,
             historyUpdated = historyReport.historyUpdated,
@@ -180,7 +188,8 @@ class BackupManager @Inject constructor(
     }
 
     suspend fun importJson(rawJson: String): RestoreSummary {
-        val payload = json.decodeFromString<PureCopyBackupPayload>(rawJson)
+        val payload = decodePayload(rawJson)
+        val snapshot = BackupSnapshotCodec.expand(payload)
 
         // 合并前先留一份当前状态，误合并可以手工回滚
         runCatching { writePreMergeSnapshot() }
@@ -189,26 +198,34 @@ class BackupManager @Inject constructor(
         // 否则跨设备恢复会出现「两个同名文件夹」或书指向不存在的文件夹
         val (mergedFolders, folderResult) = SnapshotMerger.mergeFolders(folderDao.getAllWithDeleted(), payload.folders)
         val (remapped, _) = folderResult
-        mergedFolders.forEach { folderDao.upsert(it) }
         val validFolderIds = mergedFolders.filter { it.deletedAt == 0L }.map { it.id }.toSet()
 
         val (mergedShelf, _) = SnapshotMerger.mergeBookshelf(
             local = bookshelfDao.getAllWithDeleted(),
-            remote = payload.bookshelf,
+            remote = snapshot.shelf,
             folderRemap = remapped,
             validFolderIds = validFolderIds,
         )
-        val (mergedHistory, _) = SnapshotMerger.mergeHistory(historyDao.getAllWithDeleted(), payload.history)
-        val (mergedSessions, sessionReport) = SnapshotMerger.mergeSessions(
-            local = sessionDao.getAll(),
-            remote = payload.readingSessions,
-        )
-        val existingSessionIds = sessionDao.getAll().map { it.id }.toSet()
-        val sessionsToAdd = mergedSessions.filter { it.id == 0L || it.id !in existingSessionIds }
+        val (mergedHistory, _) = SnapshotMerger.mergeHistory(historyDao.getAllWithDeleted(), snapshot.history)
 
-        bookshelfDao.upsertAll(mergedShelf)
-        historyDao.upsertAll(mergedHistory)
-        if (sessionsToAdd.isNotEmpty()) sessionDao.insertAll(sessionsToAdd)
+        // 关键修复：会话合并后
+        // - 本地已有 sid 保留本地自增 id（远端更完整时按该 id 覆盖更新）；
+        // - 远端新增 sid 的 id 已被归一为 0，由本地数据库重新分配自增 id，绝不复用旧设备 id；
+        // 旧逻辑用「id 是否在本地已存在」过滤新增列表，会把与本地 id 撞号的远端会话整批丢掉。
+        val localSessions = sessionDao.getAll()
+        val localById = localSessions.associateBy { it.id }
+        val (mergedSessions, sessionReport) = SnapshotMerger.mergeSessions(localSessions, snapshot.sessions)
+        val existingToUpdate = mergedSessions.filter { it.id != 0L }
+        val newSessions = mergedSessions.filter { it.id == 0L }
+        val updatedCount = existingToUpdate.count { merged -> localById[merged.id] != merged }
+        // 一次事务落库：任一步失败整体回滚，不留下「书/历史已导入但会话缺失」的半恢复状态
+        database.withTransaction {
+            mergedFolders.forEach { folderDao.upsert(it) }
+            if (existingToUpdate.isNotEmpty()) sessionDao.upsertAll(existingToUpdate)
+            if (newSessions.isNotEmpty()) sessionDao.insertAll(newSessions)
+            bookshelfDao.upsertAll(mergedShelf)
+            historyDao.upsertAll(mergedHistory)
+        }
 
         val p = payload.preferences
         prefs.restoreReaderAndAppearance(
@@ -237,9 +254,10 @@ class BackupManager @Inject constructor(
         }
 
         return RestoreSummary(
-            sessionsMerged = sessionsToAdd.size,
-            bookshelfMerged = payload.bookshelf.size,
-            historyMerged = payload.history.size,
+            sessionsMerged = newSessions.size,
+            sessionsUpdated = updatedCount,
+            bookshelfMerged = snapshot.shelf.size,
+            historyMerged = snapshot.history.size,
             foldersMerged = payload.folders.size,
         )
     }

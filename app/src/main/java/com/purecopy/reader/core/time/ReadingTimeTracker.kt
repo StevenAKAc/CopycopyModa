@@ -64,11 +64,11 @@ class ReadingTimeTracker @Inject constructor(
         }
     }
 
-    /** 备份恢复 / 导入时批量写入（跳过阈值判断，导入的是既有事实） */
+    /** 批量写入既有事实（跳过阈值判断）；跨设备导入必须丢弃旧自增 id，交由本地数据库重分配。 */
     fun importSessions(sessions: List<ReadingSessionEntity>) {
         if (sessions.isEmpty()) return
         scope.launch {
-            runCatching { sessionDao.insertAll(sessions) }
+            runCatching { sessionDao.insertAll(sessions.map { it.copy(id = 0L) }) }
         }
     }
 

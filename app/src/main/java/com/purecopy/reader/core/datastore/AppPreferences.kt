@@ -81,6 +81,8 @@ data class AppSettings(
     // 导出默认目录（以开关方式启用，可随时清除）
     val exportUseDefaultDir: Boolean = false,
     val exportDefaultDirUri: String = "",
+    /** 备份导出/WebDAV 上传使用 AES-256-GCM 加密（仅本应用可恢复；导入自动识别明文/密文） */
+    val backupEncrypt: Boolean = false,
     // Manga reader
     val mangaReadMode: MangaReadMode = MangaReadMode.WEBTOON,
     val mangaVolumeKeyTurn: Boolean = true,
@@ -165,6 +167,7 @@ class AppPreferencesRepository @Inject constructor(
         val MANGA_DOUBLE_PAGE = booleanPreferencesKey("manga_double_page")
         val EXPORT_USE_DEFAULT_DIR = booleanPreferencesKey("export_use_default_dir")
         val EXPORT_DEFAULT_DIR_URI = stringPreferencesKey("export_default_dir_uri")
+        val BACKUP_ENCRYPT = booleanPreferencesKey("backup_encrypt")
 
         val NOVEL_PAGE_MODE = stringPreferencesKey("novel_page_mode")
         val NOVEL_THEME = stringPreferencesKey("novel_theme")
@@ -228,6 +231,7 @@ class AppPreferencesRepository @Inject constructor(
             mangaDoublePage = p[Keys.MANGA_DOUBLE_PAGE] ?: false,
             exportUseDefaultDir = p[Keys.EXPORT_USE_DEFAULT_DIR] ?: false,
             exportDefaultDirUri = p[Keys.EXPORT_DEFAULT_DIR_URI] ?: "",
+            backupEncrypt = p[Keys.BACKUP_ENCRYPT] ?: false,
             novelPageMode = p[Keys.NOVEL_PAGE_MODE]?.let { runCatching { NovelPageMode.valueOf(it) }.getOrNull() } ?: NovelPageMode.SLIDE,
             novelTheme = p[Keys.NOVEL_THEME]?.let { runCatching { NovelThemePreset.valueOf(it) }.getOrNull() } ?: NovelThemePreset.PARCHMENT,
             novelFontSizeSp = p[Keys.NOVEL_FONT_SIZE] ?: 18f,
@@ -336,6 +340,10 @@ class AppPreferencesRepository @Inject constructor(
             it[Keys.EXPORT_USE_DEFAULT_DIR] = useDefault
             it[Keys.EXPORT_DEFAULT_DIR_URI] = treeUri
         }
+    }
+
+    suspend fun updateBackupEncrypt(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.BACKUP_ENCRYPT] = enabled }
     }
 
     private fun normalizeFontWeight(raw: Int): Int = when {

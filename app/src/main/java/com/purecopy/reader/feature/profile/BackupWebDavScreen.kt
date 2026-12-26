@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -31,6 +33,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -41,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -92,6 +96,15 @@ class BackupViewModel @Inject constructor(
         }
     }
 
+    fun setBackupEncrypt(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.updateBackupEncrypt(enabled)
+            _uiState.update {
+                it.copy(message = if (enabled) "已开启备份加密（AES-256-GCM）" else "已关闭备份加密")
+            }
+        }
+    }
+
     fun exportToAction(writeBlock: suspend (String) -> Unit) {
         if (_uiState.value.busy) return
         viewModelScope.launch {
@@ -140,10 +153,12 @@ class BackupViewModel @Inject constructor(
             _uiState.update { it.copy(busy = true) }
             runCatching { backupManager.importJson(raw) }
                 .onSuccess { summary ->
+                    val updated = if (summary.sessionsUpdated > 0) "（更新 ${summary.sessionsUpdated} 条已有记录）" else ""
                     _uiState.update {
                         it.copy(
                             busy = false,
-                            message = "已恢复 ${summary.bookshelfMerged} 条书架记录、${summary.foldersMerged} 个文件夹和 ${summary.historyMerged} 条历史",
+                            message = "已恢复 ${summary.bookshelfMerged} 条书架记录、${summary.foldersMerged} 个文件夹、" +
+                                "${summary.historyMerged} 条历史和 ${summary.sessionsMerged} 条阅读时长记录$updated",
                         )
                     }
                 }
@@ -272,9 +287,43 @@ fun BackupWebDavScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // 独立的安全区块：明确同时作用于本地导出与 WebDAV 上传，不归属任一子区域
+            Text(
+                "备份安全（本地导出 + WebDAV 上传通用）",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("加密所有备份文件", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "同时作用于下方「导出 JSON」与「上传云端 / WebDAV」。" +
+                                "AES-256-GCM 加密后，本应用之外无法读取书名、历史与时长等真实信息；" +
+                                "跨设备导入或拉取时自动识别明文/密文并解密。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Switch(
+                        checked = settings.backupEncrypt,
+                        onCheckedChange = viewModel::setBackupEncrypt,
+                        enabled = !uiState.busy,
+                    )
+                }
+            }
+
+            HorizontalDivider()
             Text("本地 JSON 备份", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text(
-                text = "包含书架、阅读进度、阅读历史、阅读时长记录与排版偏好（不含拷贝账号密码）。导入时按最新时间戳智能合并，重复导入不会把时长翻倍。",
+                text = "包含书架、阅读进度、阅读历史、阅读时长记录与排版偏好（不含拷贝账号密码）。作品为唯一主键，书架状态/历史/时长记录依次挂在作品下；导入时按最新时间戳智能合并，重复导入不会把时长翻倍。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

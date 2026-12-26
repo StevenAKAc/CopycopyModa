@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Platform-Android%208.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Kotlin-2.0-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin 2.0" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose%20M3-4285F4?logo=jetpackcompose&logoColor=white" alt="Compose M3" />
-  <img src="https://img.shields.io/badge/Version-v1.6.4-blue" alt="v1.6.4" />
+  <img src="https://img.shields.io/badge/Version-v1.6.5-blue" alt="v1.6.5" />
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License" />
 </p>
 
@@ -45,7 +45,7 @@
 - **简繁自动转换**：纯 Kotlin 繁转简引擎，书名/简介/目录与轻小说正文一键实时转简体。＋ 字库按 OpenCC `TSCharacters` 全量重建（2853 组），并补充常用日文异体字与词组例外
 - **本地书架、追更、离线与同步**：
   - 免登录即可本地收藏与记录进度，也支持可选登录拷贝账号一键导入官方收藏夹。
-  - 支持书架下拉限流追更检查（红点提醒）、WorkManager 后台批量离线下载（断网可读），以及本地 JSON 备份与 WebDAV（坚果云 / Alist / Nextcloud）云端智能合并。
+  - 支持书架下拉限流追更检查（红点提醒）、WorkManager 后台批量离线下载（断网可读），以及本地 JSON 备份与 WebDAV（坚果云 / Alist / Nextcloud）云端智能合并；备份文件 v4 以书籍唯一主键聚合，支持 **AES-256-GCM 加密导出**（本地与云端均可，导入自动识别）。
   - ＋ 离线内容可导出为 ZIP / EPUB / TXT（默认 EPUB，支持后台导出、完成提示与临时文件自动清理 + 手动清理入口实时显示占用大小）；书架支持文件夹分类与**批量移动/取消收藏**；下载管理支持本地搜索、类型筛选与多种排序
   - ＋ 下载/导出统一系统通知（总进度条、完成通知逐个保留、自动分组折叠）与前台服务保活；阅读/详情/首页/分类/排行及后台时下载自动限 2 路，其余页面全速
 
@@ -65,7 +65,7 @@
 | **排序与筛选** | 下载管理：按漫画 / 轻小说筛选，按最近更新 / 名称 / 占用空间 / 章节数排序，支持**正序 ⇄ 逆序** |
 | | 书架：最近阅读 / 最近添加 / 最近更新 / 书名，支持**正序 ⇄ 逆序**并随设置持久化 |
 | **标签作品页** | 分类与排行中的标签可直接点开，查看该标签下的作品列表 |
-| **备份与恢复** | 本地 JSON 与 WebDAV 备份包含**书架文件夹结构**与**阅读器偏好**（翻页模式、音量键、常亮、状态栏、段距、边距、衬线字体、书架排序）；恢复时先还原文件夹再写书，指向已删文件夹的书自动归位根目录 |
+| **备份与恢复** | v4 备份以书籍唯一主键聚合书架/历史/阅读会话（紧凑 JSON、不重复书目信息）；支持 **AES-256-GCM 加密导出**（本地与 WebDAV 通用，导入自动解密），旧版平铺备份兼容；包含**书架文件夹结构**与**阅读器偏好**（翻页模式、音量键、常亮、状态栏、段距、边距、衬线字体、书架排序）；恢复时先还原文件夹再写书，指向已删文件夹的书自动归位根目录 |
 | | 备份文件名按变体区分（`purecopy_backup_moda.json`），与原版共用同一 WebDAV 目录也不会互相覆盖 |
 | **数据兼容** | 数据库 schema v1 → v2 迁移，覆盖安装后书架、下载记录与阅读进度全部保留 |
 | **阅读体验** | 音量键翻页修复（主动取焦）；退出阅读器立即写入进度；漫画左右翻页支持**双页显示**（宽屏生效，默认关闭）；首页横幅高度限制为屏高 42%，平板横屏不再占满首屏 |

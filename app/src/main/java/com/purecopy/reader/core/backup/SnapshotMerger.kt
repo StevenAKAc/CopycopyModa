@@ -140,12 +140,15 @@ object SnapshotMerger {
             val sid = sessionId(clean.sourceId, clean.contentType, clean.pathWord, clean.startedAt)
             val current = byId[sid]
             if (current == null) {
-                byId[sid] = clean
+                // 远端新增会话必须清掉旧设备的自增 id：跨设备直接沿用会与本地 id 撞主键，
+                // 旧恢复逻辑甚至会把「id 与本地已有会话相同」的远端新会话整批丢弃。
+                byId[sid] = if (incoming) clean.copy(id = 0L) else clean
             } else {
                 deduped++
                 val betterEnd = clean.endedAt > current.endedAt
                 val sameEnd = clean.endedAt == current.endedAt
                 if (betterEnd || (sameEnd && clean.durationMillis > current.durationMillis)) {
+                    // 同一个 sid 只能保留本地已有行 id（或远端新行的 0），绝不引入第二个主键
                     byId[sid] = clean.copy(id = current.id)
                 }
             }
