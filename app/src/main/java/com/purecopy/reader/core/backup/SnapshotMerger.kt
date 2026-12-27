@@ -190,38 +190,103 @@ object SnapshotMerger {
     // ---------------- 文件夹 ----------------
 
     /**
-     * 文件夹跨设备没有统一 id，只能按「类型 + 名称」认成同一个。
-     * 返回合并后的列表 + 远端 id → 本地 id 的映射（供书架重写 folderId）。
+     * 文件夹合并（v1.6.6 起支持改名同步与跨设备身份收敛）。
+     *
+     * 旧实现只按「类型 + 名称」匹配：一端改名后名称不再相同，就会被当成新文件夹，
+     * 结果出现两个文件夹（旧名 + 新名）且书被拆到两边。现在按以下优先级认同一文件夹：
+     *   1) 本地 id 相同；
+     *   2) 稳定身份 uid / 历史别名 uidAliases 有交集（改名后仍能认出同一个，兼容只部分同步过的设备）；
+     *   3) 同类型同名（兼容旧设备/旧备份；远端墓碑可匹配本地同名活动夹以传播删除）。
+     *
+     * 名称 / 顺序按 `updatedAt` 新者为准（时间相同取字典序较小名，保证两端对称收敛）；
+     * 两端身份不一致时取最小 uid 作规范 uid，其余旧 uid 记入 uidAliases 并随备份带出，
+     * 这样对方设备哪怕还拿着旧 uid，下次改名同步仍能认回同一个文件夹。
+     * 返回合并后的文件夹（唯一 id）+ 远端 id → 本地 id 的映射（供书架重写 folderId）。
      */
     fun mergeFolders(
         local: List<com.purecopy.reader.core.database.BookshelfFolderEntity>,
         remote: List<com.purecopy.reader.core.database.BookshelfFolderEntity>,
     ): Pair<List<com.purecopy.reader.core.database.BookshelfFolderEntity>, Pair<Map<String, String>, Report>> {
-        val merged = local.associateBy { folderKey(it.contentType, it.name) }.toMutableMap()
+        val merged = ArrayList<com.purecopy.reader.core.database.BookshelfFolderEntity>()
+        local.forEach { folder -> merged += normalizeFolder(folder) }
         val remap = HashMap<String, String>()
         var added = 0
-        var same = 0
-        remote.forEach { folder ->
-            val key = folderKey(folder.contentType, folder.name)
-            val existing = merged[key]
-            if (existing == null) {
-                merged[key] = folder
-                remap[folder.id] = folder.id
-                if (folder.deletedAt == 0L) added++
-            } else if (folder.deletedAt > existing.deletedAt) {
-                // 远端更新地删掉了这个文件夹：保留墓碑，别让它复活
-                merged[key] = existing.copy(deletedAt = folder.deletedAt)
-                remap[folder.id] = existing.id
+        var matched = 0
+
+        remote.forEach { raw ->
+            val rawIds = identityIds(raw)
+            var index = merged.indexOfFirst { it.id == raw.id }
+            if (index < 0) {
+                index = merged.indexOfFirst { existing -> identityIds(existing).any { it in rawIds } }
+            }
+            if (index < 0) {
+                index = merged.indexOfFirst { existing ->
+                    existing.contentType == raw.contentType &&
+                        existing.name.trim() == raw.name.trim() &&
+                        (raw.deletedAt > 0L || existing.deletedAt == 0L)
+                }
+            }
+            if (index < 0) {
+                // 新文件夹：尽量沿用远端 id；本地恰好有同 id 的不同文件夹时换一个，避免主键互相覆盖
+                val newId = if (merged.none { it.id == raw.id }) {
+                    raw.id
+                } else {
+                    "folder_${System.currentTimeMillis()}_${(1000..9999).random()}"
+                }
+                val created = normalizeFolder(raw).copy(id = newId, updatedAt = effectiveFolderTime(raw))
+                merged += created
+                remap[raw.id] = newId
+                if (created.deletedAt == 0L) added++
             } else {
-                // 同名同类型：以本地为准，远端 id 映射过来
-                remap[folder.id] = existing.id
-                same++
+                val existing = merged[index]
+                remap[raw.id] = existing.id
+                val localTime = effectiveFolderTime(existing)
+                val remoteTime = effectiveFolderTime(raw)
+                val remoteWins = remoteTime > localTime ||
+                    (remoteTime == localTime && raw.name < existing.name)
+                val localIds = identityIds(existing)
+                val common = localIds intersect rawIds
+                val identities = (localIds + rawIds).filter { it.isNotBlank() }.toSortedSet()
+                // 两端已有共同身份（通常是同一 uid）就沿用；否则取确定性最小者收敛
+                val canonicalUid = common.minOrNull() ?: identities.firstOrNull() ?: existing.id
+                val aliases = identities.filter { it != canonicalUid }.joinToString(",")
+                merged[index] = existing.copy(
+                    name = if (remoteWins) raw.name else existing.name,
+                    sortOrder = if (remoteWins) raw.sortOrder else existing.sortOrder,
+                    uid = canonicalUid,
+                    uidAliases = aliases,
+                    // 至少等于 createdAt：避免旧备份 updatedAt=0 把时间戳拉回去
+                    updatedAt = maxOf(localTime, remoteTime, existing.createdAt),
+                    // 任一端删除都保留墓碑：删掉的文件夹不会因另一端的旧备份复活
+                    deletedAt = maxOf(existing.deletedAt, raw.deletedAt),
+                )
+                matched++
             }
         }
-        return merged.values.toList() to (remap to Report(foldersAdded = added, foldersMerged = same))
+        return merged to (remap to Report(foldersAdded = added, foldersMerged = matched))
     }
 
-    private fun folderKey(contentType: String, name: String) = "$contentType|${name.trim()}"
+    /** 一个文件夹的全部已知身份：规范 uid + 历史别名 + 本地 id（旧数据 id 即 uid）。 */
+    private fun identityIds(folder: com.purecopy.reader.core.database.BookshelfFolderEntity): Set<String> {
+        val ids = LinkedHashSet<String>()
+        ids += folder.uid.ifBlank { folder.id }
+        if (folder.id.isNotBlank()) ids += folder.id
+        folder.uidAliases.split(',').map { it.trim() }.filter { it.isNotBlank() }.forEach { ids += it }
+        return ids
+    }
+
+    /** 读取旧数据/旧备份时补齐 uid 与别名（把本地 id 记成别名，后续改 uid 也不丢旧身份）。 */
+    private fun normalizeFolder(
+        folder: com.purecopy.reader.core.database.BookshelfFolderEntity,
+    ): com.purecopy.reader.core.database.BookshelfFolderEntity {
+        val uid = folder.uid.ifBlank { folder.id }
+        val aliases = identityIds(folder).filter { it != uid }.sorted().joinToString(",")
+        if (uid == folder.uid && aliases == folder.uidAliases) return folder
+        return folder.copy(uid = uid, uidAliases = aliases)
+    }
+
+    private fun effectiveFolderTime(folder: com.purecopy.reader.core.database.BookshelfFolderEntity): Long =
+        maxOf(folder.updatedAt, folder.createdAt, folder.deletedAt)
 
     private fun sha1(raw: String): String {
         val bytes = MessageDigest.getInstance("SHA-1").digest(raw.toByteArray())

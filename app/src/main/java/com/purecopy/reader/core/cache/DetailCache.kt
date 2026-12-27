@@ -97,6 +97,9 @@ class DetailCache internal constructor(
     @Volatile
     private var limit: Int = DEFAULT_LIMIT
 
+    /** clear() 递增；启动加载若在 clear 期间才完成，结果作废，避免旧缓存被重新灌回内存。 */
+    private var clearGeneration: Int = 0
+
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
@@ -286,6 +289,7 @@ class DetailCache internal constructor(
 
     fun clear() {
         synchronized(entries) {
+            clearGeneration++
             entries.clear()
             ioScope.launch {
                 runCatching { dir?.listFiles()?.forEach { it.delete() } }
@@ -301,6 +305,7 @@ class DetailCache internal constructor(
 
     private suspend fun loadFromDisk() {
         val directory = dir ?: return
+        val generation = synchronized(entries) { clearGeneration }
         val files = withContext(Dispatchers.IO) {
             runCatching {
                 val all = directory.listFiles().orEmpty()
@@ -328,6 +333,8 @@ class DetailCache internal constructor(
             }
         }
         synchronized(entries) {
+            // 加载期间若被 clear()（词库升级/切换繁简），丢弃这次加载结果
+            if (generation != clearGeneration) return
             // 磁盘旧条目补进来；本次会话刚写入的不覆盖
             loaded.forEach { (k, v) -> entries.putIfAbsent(k, v) }
             trimLocked()

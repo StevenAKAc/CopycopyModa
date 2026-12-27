@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.purecopy.reader.core.AppEvents
 import com.purecopy.reader.core.ui.components.EmptyStateView
 import com.purecopy.reader.core.ui.components.ErrorRetryView
 import com.purecopy.reader.core.ui.components.LoadingBox
@@ -46,6 +47,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -67,14 +69,31 @@ class TagWorksViewModel @Inject constructor(
     val uiState: StateFlow<TagWorksUiState> = _uiState.asStateFlow()
 
     private var initialized = false
+    private var lastType: ContentType? = null
+    private var lastTags: List<String> = emptyList()
+
+    init {
+        viewModelScope.launch {
+            AppEvents.t2sVersion.drop(1).collect {
+                val type = lastType ?: return@collect
+                if (initialized) loadPage(type, lastTags, reset = true)
+            }
+        }
+    }
 
     fun load(type: ContentType, tags: List<String>) {
+        lastType = type
+        lastTags = tags
         if (initialized) return
         initialized = true
         loadPage(type, tags, reset = true)
     }
 
-    fun retry(type: ContentType, tags: List<String>) = loadPage(type, tags, reset = true)
+    fun retry(type: ContentType, tags: List<String>) {
+        lastType = type
+        lastTags = tags
+        loadPage(type, tags, reset = true)
+    }
 
     fun loadMore(type: ContentType, tags: List<String>) {
         val s = _uiState.value

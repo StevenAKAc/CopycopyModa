@@ -52,6 +52,16 @@ data class BookshelfFolderEntity(
     val createdAt: Long = System.currentTimeMillis(),
     /** 墓碑：>0 表示已删除 */
     val deletedAt: Long = 0L,
+    /**
+     * 跨设备稳定的文件夹身份（v1.6.6 起）。
+     * 本地自增/随机 id 只在单台设备内有效；改名后名称不再相同，必须靠 uid 才能认出是同一个文件夹。
+     * 旧数据 / 旧备份为空串时按 id 归一，合并时取确定性最小值让两端收敛。
+     */
+    val uid: String = "",
+    /** 合并过的其它设备 uid 别名（逗号分隔）：部分同步过的设备改名时仍能凭旧 uid 认回同一文件夹。 */
+    val uidAliases: String = "",
+    /** 文件夹最近一次变更（改名/排序/删除）时间；合并时据此决定采用哪一端的名称与顺序。 */
+    val updatedAt: Long = 0L,
 )
 
 @Serializable

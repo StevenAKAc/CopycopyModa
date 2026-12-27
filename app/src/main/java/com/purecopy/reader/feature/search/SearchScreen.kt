@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.purecopy.reader.core.AppEvents
 import com.purecopy.reader.core.ui.components.ContentTypeSegmentedBar
 import com.purecopy.reader.core.ui.components.EmptyStateView
 import com.purecopy.reader.core.ui.components.ErrorRetryView
@@ -64,6 +65,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.drop
 import com.purecopy.reader.domain.model.PagedResult
 
 data class SearchUiState(
@@ -92,6 +94,16 @@ class SearchViewModel @Inject constructor(
 
     /** 首页结果缓存：重复搜同一个词时先出结果，再决定是否需要回源。 */
     private val firstPageCache = mutableMapOf<String, PagedResult<WorkSummary>>()
+
+    init {
+        viewModelScope.launch {
+            AppEvents.t2sVersion.drop(1).collect {
+                // 结果标题是按旧开关/旧词库转换过的：清缓存并按当前开关重搜
+                firstPageCache.clear()
+                if (_uiState.value.hasSearched && _uiState.value.query.isNotBlank()) submitSearch()
+            }
+        }
+    }
 
     fun initType(type: ContentType) {
         if (!_uiState.value.hasSearched && _uiState.value.query.isEmpty()) {

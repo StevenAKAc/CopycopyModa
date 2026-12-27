@@ -71,3 +71,18 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
         db.execSQL("ALTER TABLE reading_history ADD COLUMN deletedAt INTEGER NOT NULL DEFAULT 0")
     }
 }
+
+/**
+ * v5：文件夹支持跨设备改名同步与手动排序。
+ * - uid：稳定身份（旧数据用 id 回填），改名后仍能认出同一文件夹并合并其书籍；
+ * - updatedAt：名称/排序/删除的最近变更时间（旧数据用 createdAt 回填）。
+ */
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE bookshelf_folders ADD COLUMN uid TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE bookshelf_folders ADD COLUMN uidAliases TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE bookshelf_folders ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("UPDATE bookshelf_folders SET uid = id WHERE uid = ''")
+        db.execSQL("UPDATE bookshelf_folders SET updatedAt = createdAt WHERE updatedAt = 0")
+    }
+}

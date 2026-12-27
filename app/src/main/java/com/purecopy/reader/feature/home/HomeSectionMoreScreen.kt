@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.purecopy.reader.core.AppEvents
 import com.purecopy.reader.core.ui.components.EmptyStateView
 import com.purecopy.reader.core.ui.components.ErrorRetryView
 import com.purecopy.reader.core.ui.components.LoadingBox
@@ -43,6 +44,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -63,6 +65,14 @@ class HomeSectionMoreViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(HomeSectionMoreUiState())
     val uiState: StateFlow<HomeSectionMoreUiState> = _uiState.asStateFlow()
     private var currentKey: String = ""
+
+    init {
+        viewModelScope.launch {
+            AppEvents.t2sVersion.drop(1).collect {
+                if (currentKey.isNotBlank()) load(reset = true)
+            }
+        }
+    }
 
     fun init(sectionKey: String) {
         if (currentKey == sectionKey && _uiState.value.items.isNotEmpty()) return

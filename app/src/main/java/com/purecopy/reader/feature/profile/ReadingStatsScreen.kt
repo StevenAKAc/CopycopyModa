@@ -53,6 +53,8 @@ import coil3.compose.AsyncImage
 import com.purecopy.reader.core.database.DailyStatRow
 import com.purecopy.reader.core.database.TopWorkRow
 import com.purecopy.reader.core.database.TypeStatRow
+import com.purecopy.reader.core.datastore.AppPreferencesRepository
+import com.purecopy.reader.core.text.ChineseConverter
 import com.purecopy.reader.core.time.TimeFormat
 import com.purecopy.reader.core.ui.components.EmptyStateView
 import com.purecopy.reader.data.repository.LibraryRepository
@@ -92,7 +94,13 @@ data class ReadingStatsUiState(
 @HiltViewModel
 class ReadingStatsViewModel @Inject constructor(
     private val libraryRepository: LibraryRepository,
+    private val prefs: AppPreferencesRepository,
 ) : ViewModel() {
+
+    /** 统计表里的书名来自阅读会话表（入库时的旧文本），展示前按当前开关重新转换 */
+    private val convertT2S: StateFlow<Boolean> = prefs.settings
+        .map { it.convertTraditionalToSimplified }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
     /**
      * 统计按「自然年」分桶：跨年度时不会把去年 12 月和今年 1 月混成一个总时长，
@@ -118,8 +126,18 @@ class ReadingStatsViewModel @Inject constructor(
                 libraryRepository.observeTypeStats(from, to),
                 libraryRepository.observeDailyStats(from, to),
                 libraryRepository.observeTopWorks(from, to, limit = 8),
-            ) { types, daily, top ->
-                ReadingStatsUiState(year = year, typeStats = types, daily = daily, topWorks = top)
+                convertT2S,
+            ) { types, daily, top, t2s ->
+                ReadingStatsUiState(
+                    year = year,
+                    typeStats = types,
+                    daily = daily,
+                    topWorks = if (t2s) {
+                        top.map { it.copy(title = ChineseConverter.toSimplified(it.title, true)) }
+                    } else {
+                        top
+                    },
+                )
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReadingStatsUiState())
@@ -145,10 +163,11 @@ class ReadingStatsViewModel @Inject constructor(
                 // BOM：Excel 打开中文不乱码
                 sb.append('\uFEFF')
                 sb.append("类型,书名,累计时长(分钟),阅读次数,首次阅读,上次阅读\r\n")
+                val t2s = prefs.current().convertTraditionalToSimplified
                 rows.forEach { row ->
                     val type = if (row.contentType == ContentType.MANGA.name) "漫画" else "轻小说"
                     sb.append(csvCell(type)).append(',')
-                        .append(csvCell(row.title)).append(',')
+                        .append(csvCell(ChineseConverter.toSimplified(row.title, t2s))).append(',')
                         .append(row.totalMillis / 60_000L).append(',')
                         .append(row.sessions).append(',')
                         .append(csvCell(TimeFormat.dateFull(row.lastAt))).append(',')

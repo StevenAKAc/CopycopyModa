@@ -114,8 +114,23 @@ interface BookshelfDao {
     )
     suspend fun setFolder(sourceId: String, contentType: String, pathWord: String, folderId: String)
 
-    @Query("UPDATE bookshelf_items SET folderId = '' WHERE folderId = :folderId")
-    suspend fun clearFolder(folderId: String)
+    /** 删除文件夹时把书中归属清回根目录，并顺带更新 updatedAt 让「回到根目录」可随备份同步。 */
+    @Query("UPDATE bookshelf_items SET folderId = '', updatedAt = :updatedAt WHERE folderId = :folderId")
+    suspend fun clearFolder(folderId: String, updatedAt: Long = System.currentTimeMillis())
+
+    /** 自愈：把指向不存在/已删除文件夹的书清回根目录。 */
+    @Query(
+        """
+        UPDATE bookshelf_items SET folderId = '', updatedAt = :updatedAt
+        WHERE sourceId = :sourceId AND contentType = :contentType AND pathWord = :pathWord
+        """
+    )
+    suspend fun clearFolderAssignment(
+        sourceId: String,
+        contentType: String,
+        pathWord: String,
+        updatedAt: Long = System.currentTimeMillis(),
+    )
 
     @Query("SELECT COUNT(*) FROM bookshelf_items WHERE folderId = :folderId AND deletedAt = 0")
     suspend fun countInFolder(folderId: String): Int
@@ -123,28 +138,43 @@ interface BookshelfDao {
 
 @Dao
 interface BookshelfFolderDao {
-    @Query("SELECT * FROM bookshelf_folders WHERE contentType = :contentType AND deletedAt = 0 ORDER BY sortOrder ASC, createdAt ASC")
+    @Query("SELECT * FROM bookshelf_folders WHERE contentType = :contentType AND deletedAt = 0 ORDER BY sortOrder ASC, createdAt ASC, id ASC")
     fun observeByType(contentType: String): Flow<List<BookshelfFolderEntity>>
 
-    @Query("SELECT * FROM bookshelf_folders WHERE contentType = :contentType AND deletedAt = 0 ORDER BY sortOrder ASC, createdAt ASC")
+    @Query("SELECT * FROM bookshelf_folders WHERE contentType = :contentType AND deletedAt = 0 ORDER BY sortOrder ASC, createdAt ASC, id ASC")
     suspend fun getByType(contentType: String): List<BookshelfFolderEntity>
 
     /** UI 用：不含墓碑。 */
-    @Query("SELECT * FROM bookshelf_folders WHERE deletedAt = 0 ORDER BY sortOrder ASC, createdAt ASC")
+    @Query("SELECT * FROM bookshelf_folders WHERE deletedAt = 0 ORDER BY sortOrder ASC, createdAt ASC, id ASC")
     suspend fun getAll(): List<BookshelfFolderEntity>
 
     /** 备份/合并用：含墓碑。 */
-    @Query("SELECT * FROM bookshelf_folders ORDER BY sortOrder ASC, createdAt ASC")
+    @Query("SELECT * FROM bookshelf_folders ORDER BY sortOrder ASC, createdAt ASC, id ASC")
     suspend fun getAllWithDeleted(): List<BookshelfFolderEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(folder: BookshelfFolderEntity)
 
-    @Query("UPDATE bookshelf_folders SET deletedAt = :at WHERE id = :id")
+    @Query("UPDATE bookshelf_folders SET deletedAt = :at, updatedAt = :at WHERE id = :id")
     suspend fun markDeleted(id: String, at: Long = System.currentTimeMillis())
 
-    @Query("UPDATE bookshelf_folders SET name = :name WHERE id = :id")
-    suspend fun rename(id: String, name: String)
+    /** 改名；同时把旧数据的空 uid 回填为 id，并推进 updatedAt 供跨设备按新名合并。 */
+    @Query(
+        """
+        UPDATE bookshelf_folders
+        SET name = :name,
+            uid = CASE WHEN uid = '' THEN id ELSE uid END,
+            updatedAt = :updatedAt
+        WHERE id = :id
+        """
+    )
+    suspend fun rename(id: String, name: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE bookshelf_folders SET sortOrder = :sortOrder, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateSortOrder(id: String, sortOrder: Int, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE bookshelf_folders SET uid = :uid WHERE id = :id")
+    suspend fun setUidIfBlank(id: String, uid: String)
 }
 
 @Dao

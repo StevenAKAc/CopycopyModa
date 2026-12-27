@@ -158,4 +158,64 @@ class ChineseConverterTest {
         assertEquals("著名", ChineseConverter.toSimplified("著名", enabled = true))
         assertEquals("着急", ChineseConverter.toSimplified("著急", enabled = true))
     }
+
+    /** v1.6.6 回归：用户反馈简繁转换仍有问题的作品标题（全繁体写法）。 */
+    @Test
+    fun convertsReportedWorkTitles() {
+        val titles = mapOf(
+            "總之就是非常可愛" to "总之就是非常可爱",
+            "黑色五葉草" to "黑色五叶草",
+            "回復術士的重來人生" to "回复术士的重来人生",
+            "紫陽花的凋散之時" to "紫阳花的凋散之时",
+            "妄想學生會" to "妄想学生会",
+            "獵奇殺人" to "猎奇杀人",
+            "這樣子就可以" to "这样子就可以",
+            "超自然武裝膽大黨" to "超自然武装胆大党",
+        )
+        val wrong = titles.filter { (t, s) -> ChineseConverter.toSimplified(t, enabled = true) != s }
+        assertEquals("以下作品标题未正确转换: $wrong", emptyMap<String, String>(), wrong)
+    }
+
+    /** 「姊」在大陆写法通常作「姐」；只有「姊妹」等词保留「姊」。 */
+    @Test
+    fun normalizesTaiwanZiToJieExceptSisters() {
+        assertEquals("姐姐", ChineseConverter.toSimplified("姊姊", enabled = true))
+        assertEquals("小姐姐", ChineseConverter.toSimplified("小姊姊", enabled = true))
+        assertEquals("表姐", ChineseConverter.toSimplified("表姊", enabled = true))
+        assertEquals("师姐", ChineseConverter.toSimplified("師姊", enabled = true))
+        assertEquals("姊妹", ChineseConverter.toSimplified("姊妹", enabled = true))
+        assertEquals("姊妹淘", ChineseConverter.toSimplified("姊妹淘", enabled = true))
+        assertEquals("兄弟姊妹", ChineseConverter.toSimplified("兄弟姊妹", enabled = true))
+        assertEquals("你", ChineseConverter.toSimplified("妳", enabled = true))
+    }
+
+    /** v1.6.6 词库增补：覆/藉/沈/瞭/著 等需要词组消歧的词。 */
+    @Test
+    fun convertsAmbiguousWordsWithNewPhrases() {
+        assertEquals("反复", ChineseConverter.toSimplified("反覆", enabled = true))
+        assertEquals("答复", ChineseConverter.toSimplified("答覆", enabled = true))
+        assertEquals("重复", ChineseConverter.toSimplified("重覆", enabled = true))
+        assertEquals("覆盖", ChineseConverter.toSimplified("覆蓋", enabled = true))
+        assertEquals("凭借", ChineseConverter.toSimplified("憑藉", enabled = true))
+        assertEquals("借由", ChineseConverter.toSimplified("藉由", enabled = true))
+        assertEquals("慰藉", ChineseConverter.toSimplified("慰藉", enabled = true))
+        assertEquals("沉默", ChineseConverter.toSimplified("沈默", enabled = true))
+        assertEquals("沉思", ChineseConverter.toSimplified("沈思", enabled = true))
+        assertEquals("沈先生", ChineseConverter.toSimplified("沈先生", enabled = true))
+        assertEquals("了解", ChineseConverter.toSimplified("瞭解", enabled = true))
+        assertEquals("明了", ChineseConverter.toSimplified("明瞭", enabled = true))
+        assertEquals("瞭望", ChineseConverter.toSimplified("瞭望", enabled = true))
+        assertEquals("著称", ChineseConverter.toSimplified("著稱", enabled = true))
+        assertEquals("着眼", ChineseConverter.toSimplified("著眼", enabled = true))
+        assertEquals("着手", ChineseConverter.toSimplified("著手", enabled = true))
+        assertEquals("著名", ChineseConverter.toSimplified("著名", enabled = true))
+        assertEquals("计划", ChineseConverter.toSimplified("計畫", enabled = true))
+    }
+
+    @Test
+    fun coversAdditionalJapaneseVariants() {
+        assertEquals("总黑关樱圆县样", ChineseConverter.toSimplified("総黒関桜円県様", enabled = true))
+        assertEquals("亚欢劝围岁历面", ChineseConverter.toSimplified("亜歓勧囲歳歴麺", enabled = true))
+        assertEquals("龟铺稳烧娘", ChineseConverter.toSimplified("亀舗穏焼嬢", enabled = true))
+    }
 }

@@ -250,4 +250,95 @@ class SnapshotMergerTest {
         )
         assertEquals("新", merged.single().chapterName)
     }
+
+    @Test
+    fun `文件夹改名后同步到已部分同步的设备：名称更新且书籍并集保留`() {
+        // 本地（设备 B）已有同名文件夹旧名，uid 与远端一致
+        val localFolder = BookshelfFolderEntity(
+            id = "B", uid = "U1", contentType = "MANGA", name = "旧名",
+            sortOrder = 1, createdAt = t0, updatedAt = t0,
+        )
+        // 远端（设备 A）把同一文件夹改名为「新名」并调整了顺序
+        val remoteFolder = BookshelfFolderEntity(
+            id = "A", uid = "U1", contentType = "MANGA", name = "新名",
+            sortOrder = 3, createdAt = t0, updatedAt = t0 + 5_000,
+        )
+        val (folders, result) = SnapshotMerger.mergeFolders(listOf(localFolder), listOf(remoteFolder))
+        val (remap, report) = result
+        assertEquals(1, folders.size)
+        val mergedFolder = folders.single()
+        assertEquals("B", mergedFolder.id)
+        assertEquals("新名", mergedFolder.name)
+        assertEquals("U1", mergedFolder.uid)
+        assertEquals(3, mergedFolder.sortOrder)
+        assertEquals("B", remap["A"])
+        assertEquals(1, report.foldersMerged)
+
+        val localBook = BookshelfEntity(
+            contentType = "MANGA", pathWord = "x", title = "x", cover = "",
+            folderId = "B", updatedAt = t0,
+        )
+        val remoteBookSame = BookshelfEntity(
+            contentType = "MANGA", pathWord = "x", title = "x", cover = "",
+            folderId = "A", updatedAt = t0,
+        )
+        val remoteBookNew = BookshelfEntity(
+            contentType = "MANGA", pathWord = "y", title = "y", cover = "",
+            folderId = "A", updatedAt = t0,
+        )
+        val (merged, _) = SnapshotMerger.mergeBookshelf(
+            local = listOf(localBook),
+            remote = listOf(remoteBookSame, remoteBookNew),
+            folderRemap = remap,
+            validFolderIds = folders.filter { it.deletedAt == 0L }.map { it.id }.toSet(),
+        )
+        assertEquals(2, merged.size)
+        assertTrue(merged.all { it.folderId == "B" })
+
+        // 幂等：同一份远端再合并一次，不新增文件夹也不丢书
+        val (againFolders, againResult) = SnapshotMerger.mergeFolders(folders, listOf(remoteFolder))
+        assertEquals(1, againFolders.size)
+        assertEquals("新名", againFolders.single().name)
+        assertEquals("B", againResult.first["A"])
+    }
+
+    @Test
+    fun `不同本地id但同名且uid不同的旧文件夹会统一uid并收敛`() {
+        val localFolder = BookshelfFolderEntity(
+            id = "folder_100", uid = "folder_100", contentType = "MANGA", name = "收藏",
+            createdAt = t0, updatedAt = t0,
+        )
+        val remoteFolder = BookshelfFolderEntity(
+            id = "folder_200", uid = "folder_200", contentType = "MANGA", name = "收藏",
+            createdAt = t0, updatedAt = t0,
+        )
+        val (folders, result) = SnapshotMerger.mergeFolders(listOf(localFolder), listOf(remoteFolder))
+        assertEquals(1, folders.size)
+        assertEquals("folder_100", folders.single().id)
+        assertEquals("folder_100", folders.single().uid)
+        assertEquals("folder_100", result.first["folder_200"])
+
+        // 之后远端改名：同一 uid 仍能匹配，改名能同步过来
+        val renamedRemote = remoteFolder.copy(name = "我的收藏", updatedAt = t0 + 9_000)
+        val (renamedFolders, _) = SnapshotMerger.mergeFolders(folders, listOf(renamedRemote))
+        assertEquals(1, renamedFolders.size)
+        assertEquals("我的收藏", renamedFolders.single().name)
+    }
+
+    @Test
+    fun `旧备份无uid时按名称匹配并回填uid不会重复`() {
+        val localFolder = BookshelfFolderEntity(
+            id = "L", uid = "L", contentType = "MANGA", name = "旧夹",
+            createdAt = t0, updatedAt = t0,
+        )
+        // 旧版本导出的文件夹：uid/updatedAt 为默认值
+        val legacyRemote = BookshelfFolderEntity(
+            id = "R", contentType = "MANGA", name = "旧夹", createdAt = t0,
+        )
+        val (folders, result) = SnapshotMerger.mergeFolders(listOf(localFolder), listOf(legacyRemote))
+        assertEquals(1, folders.size)
+        assertEquals("L", folders.single().id)
+        assertEquals("L", folders.single().uid)
+        assertEquals("L", result.first["R"])
+    }
 }

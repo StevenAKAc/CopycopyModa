@@ -75,6 +75,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.purecopy.reader.core.database.BookshelfEntity
 import com.purecopy.reader.core.database.BookshelfFolderEntity
+import com.purecopy.reader.core.text.ChineseConverter
 import com.purecopy.reader.core.ui.LocalAppSnackbar
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.ui.components.ContentTypeSegmentedBar
@@ -91,6 +92,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -146,9 +148,18 @@ class BookshelfViewModel @Inject constructor(
         .flatMapLatest { type -> libraryRepository.observeFolders(type) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /**
+     * 展示口径的繁简：书架里的标题/作者/章节名是入库时转换过的旧文本，
+     * 旧词库或旧开关留下的繁体/错字不会自动更新；这里按当前开关与最新词库重新转换一次，
+     * 与首页/详情等实时转换的页面保持一致（搜索、排序、卡片显示都用转换后的文本）。
+     */
+    private val convertT2S: StateFlow<Boolean> = prefs.settings
+        .map { it.convertTraditionalToSimplified }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
     /** Search + filter + sort are applied here, so a network refresh can never reorder. */
-    val items: StateFlow<List<BookshelfEntity>> = combine(allItems, filter) { list, f ->
-        applyFilter(list, f)
+    val items: StateFlow<List<BookshelfEntity>> = combine(allItems, filter, convertT2S) { list, f, t2s ->
+        applyFilter(list.map { it.displayText(t2s) }, f)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val isLoggedIn: StateFlow<Boolean> = prefs.settings
@@ -244,16 +255,34 @@ class BookshelfViewModel @Inject constructor(
 
     fun renameFolder(folder: BookshelfFolderEntity, name: String) {
         viewModelScope.launch {
-            libraryRepository.renameFolder(folder, name)
-            _uiState.update { it.copy(message = "已重命名为「${name.trim()}」") }
+            runCatching { libraryRepository.renameFolder(folder, name) }
+                .onSuccess { _uiState.update { it.copy(message = "已重命名为「${name.trim()}」") } }
+                .onFailure { err ->
+                    _uiState.update { it.copy(message = err.localizedMessage ?: "重命名失败") }
+                }
         }
     }
 
     fun deleteFolder(folder: BookshelfFolderEntity) {
         viewModelScope.launch {
-            libraryRepository.deleteFolder(folder)
-            if (filter.value.folderId == folder.id) filter.update { it.copy(folderId = null) }
-            _uiState.update { it.copy(message = "已删除文件夹，书籍已移回书架") }
+            runCatching { libraryRepository.deleteFolder(folder) }
+                .onSuccess {
+                    if (filter.value.folderId == folder.id) filter.update { it.copy(folderId = null) }
+                    _uiState.update { it.copy(message = "已删除文件夹，书籍已移回书架") }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(message = err.localizedMessage ?: "删除文件夹失败") }
+                }
+        }
+    }
+
+    /** 手动调整文件夹顺序：delta = -1 左移 / +1 右移。 */
+    fun moveFolder(folder: BookshelfFolderEntity, delta: Int) {
+        viewModelScope.launch {
+            runCatching { libraryRepository.moveFolder(folder, delta) }
+                .onFailure { err ->
+                    _uiState.update { it.copy(message = err.localizedMessage ?: "调整顺序失败") }
+                }
         }
     }
 
@@ -852,18 +881,25 @@ fun BookshelfScreen(
                 folderDialog = null
             },
         )
-        is FolderDialogTarget.Manage -> FolderManageDialog(
-            folder = target.folder,
-            onDismiss = { folderDialog = null },
-            onRename = {
-                viewModel.renameFolder(target.folder, it)
-                folderDialog = null
-            },
-            onDelete = {
-                viewModel.deleteFolder(target.folder)
-                folderDialog = null
-            },
-        )
+        is FolderDialogTarget.Manage -> {
+            val index = folders.indexOfFirst { it.id == target.folder.id }
+            FolderManageDialog(
+                folder = target.folder,
+                canMoveLeft = index > 0,
+                canMoveRight = index in 0 until folders.lastIndex,
+                onMoveLeft = { viewModel.moveFolder(target.folder, -1) },
+                onMoveRight = { viewModel.moveFolder(target.folder, +1) },
+                onDismiss = { folderDialog = null },
+                onRename = {
+                    viewModel.renameFolder(target.folder, it)
+                    folderDialog = null
+                },
+                onDelete = {
+                    viewModel.deleteFolder(target.folder)
+                    folderDialog = null
+                },
+            )
+        }
         null -> Unit
     }
 }
@@ -1035,6 +1071,10 @@ private fun FolderNameDialog(
 @Composable
 private fun FolderManageDialog(
     folder: BookshelfFolderEntity,
+    canMoveLeft: Boolean,
+    canMoveRight: Boolean,
+    onMoveLeft: () -> Unit,
+    onMoveRight: () -> Unit,
     onDismiss: () -> Unit,
     onRename: (String) -> Unit,
     onDelete: () -> Unit,
@@ -1071,7 +1111,21 @@ private fun FolderManageDialog(
                     label = { Text("名称") },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "文件夹顺序",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onMoveLeft, enabled = canMoveLeft) { Text("← 左移") }
+                    TextButton(onClick = onMoveRight, enabled = canMoveRight) { Text("右移 →") }
+                }
+                Spacer(Modifier.height(4.dp))
                 TextButton(onClick = { confirmDelete = true }) {
                     Text("删除此文件夹", color = MaterialTheme.colorScheme.error)
                 }
@@ -1089,4 +1143,15 @@ private fun FolderManageDialog(
 private sealed interface FolderDialogTarget {
     data class Create(val moveItems: List<BookshelfEntity> = emptyList()) : FolderDialogTarget
     data class Manage(val folder: BookshelfFolderEntity) : FolderDialogTarget
+}
+
+/** 展示前按当前繁简开关重新转换入库时保存的旧文本，避免书架与首页/详情名称不一致。 */
+private fun BookshelfEntity.displayText(convertT2S: Boolean): BookshelfEntity {
+    if (!convertT2S) return this
+    return copy(
+        title = ChineseConverter.toSimplified(title, true),
+        authors = ChineseConverter.toSimplified(authors, true),
+        lastReadChapterName = ChineseConverter.toSimplified(lastReadChapterName, true),
+        remoteLatestChapterName = ChineseConverter.toSimplified(remoteLatestChapterName, true),
+    )
 }

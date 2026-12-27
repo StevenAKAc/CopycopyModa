@@ -100,12 +100,27 @@ class HistoryViewModel @Inject constructor(
         libraryRepository.observeHistoryWithTime()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /** 历史里存的是入库时的原文，展示与搜索都按当前开关转换，旧记录也能跟着变 */
+    val convertT2S: StateFlow<Boolean> = prefs.settings
+        .map { it.convertTraditionalToSimplified }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
     val items: StateFlow<List<HistoryWithTime>> =
-        combine(allHistory, filter, query) { list, f, q ->
+        combine(allHistory, filter, query, convertT2S) { list, f, q, t2s ->
+            val display = if (t2s) {
+                list.map { item ->
+                    item.copy(
+                        title = ChineseConverter.toSimplified(item.title, true),
+                        chapterName = ChineseConverter.toSimplified(item.chapterName, true),
+                    )
+                }
+            } else {
+                list
+            }
             val typeFiltered = when (f) {
-                HistoryFilter.ALL -> list
-                HistoryFilter.MANGA -> list.filter { it.contentType == ContentType.MANGA.name }
-                HistoryFilter.NOVEL -> list.filter { it.contentType == ContentType.NOVEL.name }
+                HistoryFilter.ALL -> display
+                HistoryFilter.MANGA -> display.filter { it.contentType == ContentType.MANGA.name }
+                HistoryFilter.NOVEL -> display.filter { it.contentType == ContentType.NOVEL.name }
             }
             val keyword = q.trim()
             if (keyword.isEmpty()) {
@@ -125,11 +140,6 @@ class HistoryViewModel @Inject constructor(
     val currentFilter: StateFlow<HistoryFilter> = filter.asStateFlow()
     val currentQuery: StateFlow<String> = query.asStateFlow()
     val selectedKeys: StateFlow<Set<String>> = selected.asStateFlow()
-
-    /** 历史里存的是入库时的原文，展示时按当前开关转换，旧记录也能跟着变 */
-    val convertT2S: StateFlow<Boolean> = prefs.settings
-        .map { it.convertTraditionalToSimplified }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()

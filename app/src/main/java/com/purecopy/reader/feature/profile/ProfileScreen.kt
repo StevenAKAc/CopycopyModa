@@ -192,7 +192,10 @@ class ProfileViewModel @Inject constructor(
 
     fun setT2S(global: Boolean, novel: Boolean) {
         viewModelScope.launch {
+            val globalChanged = prefs.current().convertTraditionalToSimplified != global
             prefs.updateT2S(global, novel)
+            // 详情缓存里存的是按旧开关转换过的标题/简介，切全局开关时丢弃，避免再进详情看到旧字形
+            if (globalChanged) detailCache.clear()
             // 通知各列表重新取数，否则已加载的内容不会跟着变
             AppEvents.bumpT2s()
         }

@@ -6,6 +6,8 @@ import com.purecopy.reader.core.database.BookshelfEntity
 import com.purecopy.reader.core.database.BookshelfFolderDao
 import com.purecopy.reader.core.database.BookshelfFolderEntity
 import com.purecopy.reader.core.database.DownloadTaskDao
+import com.purecopy.reader.core.database.FolderMaintenance
+import com.purecopy.reader.core.database.PureCopyDatabase
 import com.purecopy.reader.core.database.DailyStatRow
 import com.purecopy.reader.core.database.HistoryWithTime
 import com.purecopy.reader.core.database.ReadingSessionDao
@@ -21,6 +23,7 @@ import com.purecopy.reader.domain.model.MangaPage
 import com.purecopy.reader.domain.model.NovelChapterContent
 import com.purecopy.reader.domain.model.WorkDetail
 import com.purecopy.reader.domain.source.ContentSource
+import androidx.room.withTransaction
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -53,6 +56,7 @@ class LibraryRepository @Inject constructor(
     private val sessionDao: ReadingSessionDao,
     private val source: ContentSource,
     private val prefs: AppPreferencesRepository,
+    private val database: PureCopyDatabase,
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -74,11 +78,17 @@ class LibraryRepository @Inject constructor(
         if (existing.any { it.name == clean }) {
             throw IllegalStateException("已存在同名文件夹")
         }
+        val now = System.currentTimeMillis()
+        val id = "folder_${now}_${(1000..9999).random()}"
         val folder = BookshelfFolderEntity(
-            id = "folder_${System.currentTimeMillis()}_${(1000..9999).random()}",
+            id = id,
             name = clean,
             contentType = type.name,
             sortOrder = (existing.maxOfOrNull { it.sortOrder } ?: 0) + 1,
+            createdAt = now,
+            // uid 与本地 id 分开：跨设备合并时以 uid 作为稳定身份，改名称也不丢归属
+            uid = id,
+            updatedAt = now,
         )
         folderDao.upsert(folder)
         return folder
@@ -87,13 +97,63 @@ class LibraryRepository @Inject constructor(
     suspend fun renameFolder(folder: BookshelfFolderEntity, name: String) {
         val clean = name.trim()
         if (clean.isBlank()) return
-        folderDao.rename(folder.id, clean)
+        val existing = folderDao.getByType(folder.contentType)
+        if (existing.any { it.id != folder.id && it.name.trim() == clean }) {
+            throw IllegalStateException("已存在同名文件夹")
+        }
+        folderDao.rename(folder.id, clean, System.currentTimeMillis())
     }
 
-    /** Deleting a folder keeps the books: they simply return to the shelf root. */
+    /** 手动调整文件夹顺序（delta = -1 左移 / +1 右移），归一化 sortOrder 并推进 updatedAt。 */
+    suspend fun moveFolder(folder: BookshelfFolderEntity, delta: Int) {
+        if (delta == 0) return
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            val current = folderDao.getByType(folder.contentType)
+            val previous = current.associate { it.id to it.sortOrder }
+            val reordered = FolderMaintenance.move(current, folder.id, delta)
+            reordered.forEach { item ->
+                if (previous[item.id] != item.sortOrder) {
+                    folderDao.updateSortOrder(item.id, item.sortOrder, now)
+                }
+            }
+        }
+    }
+
+    /**
+     * Deleting a folder keeps the books: they simply return to the shelf root.
+     * 清归属 + 打文件夹墓碑放在同一事务里，书行同时推进 updatedAt，跨设备合并时「回到根目录」也能赢过旧备份。
+     */
     suspend fun deleteFolder(folder: BookshelfFolderEntity) {
-        bookshelfDao.clearFolder(folder.id)
-        folderDao.markDeleted(folder.id)
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            bookshelfDao.clearFolder(folder.id, now)
+            folderDao.markDeleted(folder.id, now)
+        }
+    }
+
+    /**
+     * 自愈：指向已删除/不存在文件夹的书清回根目录。
+     * 覆盖旧版本删除文件夹后残留悬空 folderId、以及备份合并后孤儿引用的情况。
+     */
+    suspend fun repairOrphanFolderAssignments(): Int = withContext(Dispatchers.IO) {
+        val activeIds = folderDao.getAll().map { it.id }.toSet()
+        val orphans = FolderMaintenance.orphans(bookshelfDao.getAll(), activeIds)
+        if (orphans.isEmpty()) return@withContext 0
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            orphans.forEach { book ->
+                bookshelfDao.clearFolderAssignment(book.sourceId, book.contentType, book.pathWord, now)
+            }
+        }
+        orphans.size
+    }
+
+    /** 应用启动时异步做一次孤儿归属自愈，不阻塞首帧。 */
+    fun repairOrphanFoldersAsync() {
+        appScope.launch {
+            runCatching { repairOrphanFolderAssignments() }
+        }
     }
 
     suspend fun moveToFolder(item: BookshelfEntity, folderId: String) {

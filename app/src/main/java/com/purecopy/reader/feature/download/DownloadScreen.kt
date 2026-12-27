@@ -75,6 +75,7 @@ import androidx.lifecycle.viewModelScope
 import com.purecopy.reader.core.database.DownloadTaskEntity
 import com.purecopy.reader.core.ui.LocalAppSnackbar
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
+import com.purecopy.reader.core.text.ChineseConverter
 import com.purecopy.reader.core.ui.components.EmptyStateView
 import com.purecopy.reader.domain.model.ContentType
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -193,6 +194,30 @@ class DownloadViewModel @Inject constructor(
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /** 存在任务表里的标题是入队时转换过的旧文本，展示与搜索按当前开关重新转换 */
+    private val convertT2S: StateFlow<Boolean> = prefs.settings
+        .map { it.convertTraditionalToSimplified }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    private val displayGroups: StateFlow<List<DownloadWorkGroup>> =
+        combine(groupsWithSizes, convertT2S) { list, t2s ->
+            if (!t2s) {
+                list
+            } else {
+                list.map { group ->
+                    group.copy(
+                        title = ChineseConverter.toSimplified(group.title, true),
+                        tasks = group.tasks.map { task ->
+                            task.copy(
+                                workTitle = ChineseConverter.toSimplified(task.workTitle, true),
+                                chapterName = ChineseConverter.toSimplified(task.chapterName, true),
+                            )
+                        },
+                    )
+                }
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     // 本地搜索 / 类型筛选 / 排序（只作用于已下载内容，与网络搜索完全分开）
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
@@ -204,7 +229,7 @@ class DownloadViewModel @Inject constructor(
     val ascending: StateFlow<Boolean> = _ascending.asStateFlow()
 
     val visibleGroups: StateFlow<List<DownloadWorkGroup>> =
-        combine(groupsWithSizes, _query, _typeFilter, _sort, _ascending) { grouped, query, type, sort, asc ->
+        combine(displayGroups, _query, _typeFilter, _sort, _ascending) { grouped, query, type, sort, asc ->
             // 分组与筛选都是纯内存操作，没必要再切 IO（切一次就多一帧空白）
             DownloadListQuery.filterAndSort(grouped, query, type, sort, asc)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
