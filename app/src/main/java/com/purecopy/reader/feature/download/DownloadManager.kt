@@ -2,17 +2,13 @@ package com.purecopy.reader.feature.download
 
 import android.content.Context
 import androidx.hilt.work.HiltWorker
-import androidx.work.Constraints
 import androidx.work.CoroutineWorker
-import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import androidx.work.workDataOf
 import com.purecopy.reader.core.database.DownloadTaskDao
 import com.purecopy.reader.core.database.DownloadTaskEntity
 import com.purecopy.reader.core.network.NetworkClientManager
+import com.purecopy.reader.core.network.NetworkStatus
 import com.purecopy.reader.data.repository.LibraryRepository
 import com.purecopy.reader.domain.model.ChapterItem
 import com.purecopy.reader.domain.model.ContentType
@@ -25,18 +21,27 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Local file-system layout for offline content:
@@ -85,6 +90,10 @@ class DownloadManager @Inject constructor(
 
     fun observeForWork(type: ContentType, pathWord: String): Flow<List<DownloadTaskEntity>> =
         dao.observeForWork(type.name, pathWord)
+
+    /** 某部作品的全部下载任务（含未完成）；离线详情回退时用来拼出可读章节。 */
+    suspend fun getTasksForWork(type: ContentType, pathWord: String): List<DownloadTaskEntity> =
+        dao.getForWork(type.name, pathWord)
 
     /**
      * 入队不能在页面的 viewModelScope 里跑：用户点完下载马上返回时，
@@ -156,7 +165,14 @@ class DownloadManager @Inject constructor(
     }
 
     suspend fun retryTask(task: DownloadTaskEntity) {
-        dao.upsert(task.copy(status = "QUEUED", errorMessage = "", updatedAt = System.currentTimeMillis()))
+        dao.upsert(
+            task.copy(
+                status = "QUEUED",
+                runToken = "",
+                errorMessage = "",
+                updatedAt = System.currentTimeMillis(),
+            )
+        )
         scheduler.pump()
     }
 
@@ -168,7 +184,14 @@ class DownloadManager @Inject constructor(
         val failed = dao.getFailed()
         if (failed.isEmpty()) return 0
         failed.forEach { task ->
-            dao.upsert(task.copy(status = "QUEUED", errorMessage = "", updatedAt = System.currentTimeMillis()))
+            dao.upsert(
+                task.copy(
+                    status = "QUEUED",
+                    runToken = "",
+                    errorMessage = "",
+                    updatedAt = System.currentTimeMillis(),
+                )
+            )
         }
         scheduler.pump()
         return failed.size
@@ -208,7 +231,7 @@ class DownloadManager @Inject constructor(
         val now = System.currentTimeMillis()
         tasks.filter { it.status != DownloadScheduler.STATUS_COMPLETED }.forEach { task ->
             wm.cancelUniqueWork(task.taskId)
-            dao.upsert(task.copy(status = DownloadScheduler.STATUS_PAUSED, updatedAt = now))
+            dao.upsert(task.copy(status = DownloadScheduler.STATUS_PAUSED, runToken = "", updatedAt = now))
         }
         scheduler.pump()
     }
@@ -226,6 +249,7 @@ class DownloadManager @Inject constructor(
             dao.upsert(
                 task.copy(
                     status = DownloadScheduler.STATUS_PAUSED,
+                    runToken = "",
                     downloadedCount = 0,
                     updatedAt = now,
                 ),
@@ -242,6 +266,7 @@ class DownloadManager @Inject constructor(
             dao.upsert(
                 task.copy(
                     status = DownloadScheduler.STATUS_QUEUED,
+                    runToken = "",
                     errorMessage = "",
                     updatedAt = now,
                 ),
@@ -296,24 +321,12 @@ class DownloadManager @Inject constructor(
         return bytes
     }
 
-    /** Total footprint of the given tasks, using the memoised per-directory sizes. */
-    suspend fun computeAllocationBytes(tasks: List<DownloadTaskEntity>): Long =
-        withContext(Dispatchers.IO) {
-            tasks.sumOf { dirSize(it.localDir, it.updatedAt) }
-        }
-
     fun getDownloadRootDir(): File = libraryRepository.getDownloadRootDir()
 
     private data class SizeEntry(val stamp: Long, val bytes: Long)
 
     private val sizeCache = ConcurrentHashMap<String, SizeEntry>()
 
-    private fun buildRequest(taskId: String) =
-        OneTimeWorkRequestBuilder<ChapterDownloadWorker>()
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .setInputData(workDataOf("taskId" to taskId))
-            .addTag(taskId)
-            .build()
 }
 
 @HiltWorker
@@ -330,29 +343,43 @@ class ChapterDownloadWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val taskId = inputData.getString("taskId") ?: return@withContext Result.failure()
+        val runToken = inputData.getString("runToken").orEmpty()
         val task = dao.getById(taskId) ?: return@withContext Result.success()
-        // 被暂停/取消的任务：直接退出，不当作失败
-        if (task.status == DownloadScheduler.STATUS_PAUSED) {
-            scheduler.pump()
+        // 只认调度器本次派发的运行令牌：网络恢复后 WorkManager 自动恢复的旧任务（已失败/已被替换）
+        // 在这里直接退出，既不下载也不改状态，避免实际并发超过设定上限。
+        if (!DownloadRunGuard.canRun(task.status, task.runToken, runToken)) {
             return@withContext Result.success()
         }
 
         val dir = File(task.localDir).apply { mkdirs() }
-        dao.upsert(task.copy(status = "DOWNLOADING", errorMessage = "", updatedAt = System.currentTimeMillis()))
+        // 清理上次被杀/取消留下的 .part 半成品（只清章节目录内）
+        runCatching {
+            dir.walkTopDown().filter { it.isFile && it.name.endsWith(".part") }.forEach { it.delete() }
+        }
+        dao.upsert(
+            task.copy(
+                status = DownloadScheduler.STATUS_DOWNLOADING,
+                runToken = runToken,
+                errorMessage = "",
+                updatedAt = System.currentTimeMillis(),
+            )
+        )
 
         try {
             when (ContentType.valueOf(task.contentType)) {
-                ContentType.MANGA -> downloadManga(task, dir)
-                ContentType.NOVEL -> downloadNovel(task, dir)
+                ContentType.MANGA -> downloadManga(task, dir, runToken)
+                ContentType.NOVEL -> downloadNovel(task, dir, runToken)
             }
             val fresh = dao.getById(taskId) ?: task
             // 调度器调压/暂停/删除时取消 Worker：此时状态已由调用方写好，不要覆盖成 FAILED
-            if (fresh.status == DownloadScheduler.STATUS_DOWNLOADING) {
+            if (DownloadRunGuard.canRun(fresh.status, fresh.runToken, runToken)) {
                 dao.upsert(
                     fresh.copy(
-                        status = "COMPLETED",
+                        status = DownloadScheduler.STATUS_COMPLETED,
+                        runToken = "",
                         downloadedCount = fresh.totalCount.coerceAtLeast(1),
                         totalCount = fresh.totalCount.coerceAtLeast(1),
+                        errorMessage = "",
                         updatedAt = System.currentTimeMillis(),
                     )
                 )
@@ -360,15 +387,18 @@ class ChapterDownloadWorker @AssistedInject constructor(
             // 一话下完立刻放行下一话，队列自己往前走
             scheduler.pump()
             return@withContext Result.success()
-        } catch (e: kotlinx.coroutines.CancellationException) {
+        } catch (e: CancellationException) {
             // 取消不是失败：让上层状态（PAUSED / QUEUED / 已删除）生效
             throw e
         } catch (err: Throwable) {
+            // 取消期间阻塞请求可能以 IOException 形式返回：先确认协程仍有效，避免把取消误记成失败
+            currentCoroutineContext().ensureActive()
             val fresh = dao.getById(taskId) ?: task
-            if (fresh.status == DownloadScheduler.STATUS_DOWNLOADING) {
+            if (DownloadRunGuard.canRun(fresh.status, fresh.runToken, runToken)) {
                 dao.upsert(
                     fresh.copy(
-                        status = "FAILED",
+                        status = DownloadScheduler.STATUS_FAILED,
+                        runToken = "",
                         errorMessage = err.localizedMessage ?: "下载失败",
                         updatedAt = System.currentTimeMillis(),
                     )
@@ -380,11 +410,12 @@ class ChapterDownloadWorker @AssistedInject constructor(
     }
 
     /**
-     * 进度落库前重新确认状态：若任务已被暂停/取消/调度器收回队列，绝不把状态覆盖回 DOWNLOADING。
+     * 进度落库前重新确认状态与运行令牌：若任务已被暂停/取消/调度器收回队列/重新派发，
+     * 绝不把状态覆盖回 DOWNLOADING。
      */
-    private suspend fun updateProgress(taskId: String, total: Int, downloaded: Int) {
+    private suspend fun updateProgress(taskId: String, runToken: String, total: Int, downloaded: Int) {
         val fresh = dao.getById(taskId) ?: return
-        if (fresh.status != DownloadScheduler.STATUS_DOWNLOADING) return
+        if (!DownloadRunGuard.canRun(fresh.status, fresh.runToken, runToken)) return
         dao.upsert(
             fresh.copy(
                 status = DownloadScheduler.STATUS_DOWNLOADING,
@@ -395,61 +426,94 @@ class ChapterDownloadWorker @AssistedInject constructor(
         )
     }
 
-    private suspend fun downloadManga(task: DownloadTaskEntity, dir: File) {
-        val content = source.getMangaChapterContent(task.pathWord, task.chapterId)
+    /** 执行中再次确认任务仍属于本次运行：被调度器收回/暂停/替换后立刻停止，不再继续下页。 */
+    private suspend fun ensureRunCurrent(taskId: String, runToken: String) {
+        val fresh = dao.getById(taskId) ?: throw CancellationException("download task removed")
+        if (!DownloadRunGuard.canRun(fresh.status, fresh.runToken, runToken)) {
+            throw CancellationException("download run superseded")
+        }
+    }
+
+    private fun isNetworkAvailable(): Boolean = NetworkStatus.isOnline(applicationContext)
+
+    /**
+     * 网络不稳定缓冲：当前操作遇到瞬时网络错误时，不立刻失败退出，而是先原地等待网络恢复
+     * （最多 8 秒，每 400ms 探测），恢复后立即重试当前请求；超过缓冲期才向上抛错顺延下一话。
+     * 等待/重试期间若协程被取消（用户暂停、调度器收回、WorkManager 停止），会立刻抛出取消异常。
+     */
+    private suspend fun <T> withNetworkGrace(block: suspend () -> T): T =
+        withNetworkRetryGrace(
+            isNetworkAvailable = ::isNetworkAvailable,
+            sleeper = { delay(it) },
+            block = block,
+        )
+
+    private suspend fun downloadManga(task: DownloadTaskEntity, dir: File, runToken: String) {
+        val content = withNetworkGrace {
+            ensureRunCurrent(task.taskId, runToken)
+            source.getMangaChapterContent(task.pathWord, task.chapterId)
+        }
         val total = content.pages.size
-        updateProgress(task.taskId, total, 0)
+        updateProgress(task.taskId, runToken, total, 0)
 
         val savedPages = content.pages.mapIndexed { idx, page ->
             val outFile = File(dir, "page_${page.index}.img")
             if (!outFile.exists() || outFile.length() == 0L) {
                 // 前台浏览时每页之间让一点带宽出去
                 scheduler.paceBetweenPages()
-                downloadUrlToFile(page.imageUrl, outFile)
+                withNetworkGrace {
+                    ensureRunCurrent(task.taskId, runToken)
+                    downloadUrlToFile(page.imageUrl, outFile)
+                }
             }
             // 阻塞图片下载返回后立刻检查取消，避免继续写进度/覆盖暂停状态
             currentCoroutineContext().ensureActive()
             // Progress is written at most every [PROGRESS_STEP] pages: the old code hit
             // the database for every single page, which made the download page stutter.
             if (shouldReport(idx, total)) {
-                updateProgress(task.taskId, total, idx + 1)
+                updateProgress(task.taskId, runToken, total, idx + 1)
             }
             page.copy(localPath = outFile.absolutePath)
         }
 
+        ensureRunCurrent(task.taskId, runToken)
         val metaFile = File(dir, "meta.json")
         metaFile.writeText(json.encodeToString(content.copy(pages = savedPages)))
     }
 
-    private suspend fun downloadNovel(task: DownloadTaskEntity, dir: File) {
+    private suspend fun downloadNovel(task: DownloadTaskEntity, dir: File, runToken: String) {
         // 落盘保存原文（不按下载时的开关转换），离线阅读与导出时再按当前开关决定简繁
-        val content = source.getNovelChapterContent(task.pathWord, task.chapterId, rawBody = true)
+        val content = withNetworkGrace {
+            ensureRunCurrent(task.taskId, runToken)
+            source.getNovelChapterContent(task.pathWord, task.chapterId, rawBody = true)
+        }
         val illustrations = content.blocks.filterIsInstance<NovelBlock.Illustration>()
         val total = illustrations.size + 1
-        updateProgress(task.taskId, total, 1)
+        updateProgress(task.taskId, runToken, total, 1)
 
         val imgDir = File(dir, "images").apply { mkdirs() }
         var done = 1
         val updatedBlocks = content.blocks.mapIndexed { idx, block ->
             if (block is NovelBlock.Illustration) {
                 val outFile = File(imgDir, "ill_$idx.img")
-                val localPath = runCatching {
-                    if (!outFile.exists() || outFile.length() == 0L) {
+                if (!outFile.exists() || outFile.length() == 0L) {
+                    withNetworkGrace {
+                        ensureRunCurrent(task.taskId, runToken)
                         downloadUrlToFile(block.imageUrl, outFile)
                     }
-                    outFile.absolutePath
-                }.getOrNull()
+                }
                 currentCoroutineContext().ensureActive()
                 done++
                 if (shouldReport(done, total)) {
-                    updateProgress(task.taskId, total, done)
+                    updateProgress(task.taskId, runToken, total, done)
                 }
-                block.copy(localPath = localPath)
+                block.copy(localPath = outFile.absolutePath)
             } else {
                 block
             }
         }
 
+        ensureRunCurrent(task.taskId, runToken)
         File(dir, "content.json").writeText(
             json.encodeToString(content.copy(blocks = updatedBlocks))
         )
@@ -458,12 +522,46 @@ class ChapterDownloadWorker @AssistedInject constructor(
     private fun shouldReport(index: Int, total: Int): Boolean =
         index == 0 || index >= total - 1 || (index + 1) % PROGRESS_STEP == 0
 
-    private fun downloadUrlToFile(url: String, outFile: File) {
-        val req = Request.Builder().url(url).get().build()
-        clientManager.contentClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("HTTP ${resp.code}")
-            val bytes = resp.body?.bytes() ?: error("Empty body")
-            outFile.writeBytes(bytes)
+    /**
+     * 可取消的图片下载：用 OkHttp 异步 enqueue，协程取消时立刻 cancel 底层 Call，
+     * 避免调度器收回任务后旧请求还在后台占带宽（低端机上会表现为实际并发超过上限）。
+     * 先写 `.part` 再改名，进程被杀/取消不会留下被误当成完整页的半截文件。
+     */
+    private suspend fun downloadUrlToFile(url: String, outFile: File) {
+        val request = Request.Builder().url(url).get().build()
+        val call = clientManager.contentClient.newCall(request)
+        val bytes = suspendCancellableCoroutine<ByteArray> { cont ->
+            cont.invokeOnCancellation { runCatching { call.cancel() } }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { resp ->
+                        if (!cont.isActive) return
+                        if (!resp.isSuccessful) {
+                            cont.resumeWithException(DownloadHttpException(resp.code))
+                            return
+                        }
+                        val data = runCatching { resp.body?.bytes() ?: throw IOException("Empty body") }
+                        data.onSuccess { if (cont.isActive) cont.resume(it) }
+                            .onFailure { if (cont.isActive) cont.resumeWithException(it) }
+                    }
+                }
+            })
+        }
+        currentCoroutineContext().ensureActive()
+        val parent = outFile.parentFile
+        parent?.mkdirs()
+        val tmp = File(parent, outFile.name + ".part")
+        try {
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(outFile)) {
+                outFile.writeBytes(bytes)
+            }
+        } finally {
+            if (tmp.exists()) runCatching { tmp.delete() }
         }
     }
 

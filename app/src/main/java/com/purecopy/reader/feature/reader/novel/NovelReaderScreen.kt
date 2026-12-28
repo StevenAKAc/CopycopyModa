@@ -104,6 +104,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil3.compose.AsyncImage
 import com.purecopy.reader.core.cache.DetailCache
+import com.purecopy.reader.core.cache.ReaderSessionCache
 import com.purecopy.reader.core.time.ReadingTimeTracker
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.datastore.AppSettings
@@ -156,6 +157,7 @@ class NovelReaderViewModel @Inject constructor(
     private val detailCache: DetailCache,
     private val readingTimeTracker: ReadingTimeTracker,
     private val silentUpdateScheduler: SilentUpdateScheduler,
+    private val readerSessionCache: ReaderSessionCache,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(NovelReaderUiState())
@@ -194,6 +196,8 @@ class NovelReaderViewModel @Inject constructor(
         this.pathWord = pathWord
         this.workTitle = title
         this.workCover = cover
+        // 同类型（轻小说）换另一部作品时清空章节缓存池；同作品内前后翻卷滚动保留最近 3 卷
+        readerSessionCache.beginWork(ContentType.NOVEL, pathWord)
         openJob?.cancel()
 
         // 预取命中：直接上屏，不再经过整屏空白加载态

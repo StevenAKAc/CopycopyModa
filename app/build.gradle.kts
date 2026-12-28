@@ -23,6 +23,17 @@ val hasReleaseKeystore = keystorePropertiesFile.exists()
 // 用独立 applicationId（.eink）与普通包共存，界面默认进入墨水屏模式。
 val einkBuild = (project.findProperty("eink") as String?)?.toBoolean() == true
 
+// ===== 全局版本声明（6 位 versionCode）=====
+// 规则：versionCode = 主版本 × 100000 + 次版本 × 100 + 修订版本。
+// 次版本与修订版本各占两位十进制切片，按普通十进制加法自然进位：
+//   1.6.7 → 100607，1.6.8 → 100608，1.6.15 → 100615，1.6.99 → 100699，1.7.0 → 100700。
+// 包名与签名密钥保持不变时，同一 versionCode / 更高 versionCode 均可直接覆盖安装（不降级即可）。
+val appVersionMajor = 1
+val appVersionMinor = 6
+val appVersionPatch = 7
+val appVersionName = "$appVersionMajor.$appVersionMinor.$appVersionPatch"
+val appVersionCode = appVersionMajor * 100_000 + appVersionMinor * 100 + appVersionPatch
+
 android {
     namespace = "com.purecopy.reader"
     compileSdk = 35
@@ -32,11 +43,9 @@ android {
         applicationId = if (einkBuild) "com.stevenakac.copycopymoda.eink" else "com.stevenakac.copycopymoda"
         minSdk = 26
         targetSdk = 35
-        // versionCode 采用「主*10000 + 次*100 + 修订」编码，便于后续升级
-        versionCode = 10606
-        versionName = "1.6.6"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -120,6 +129,8 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            // kotlinx-coroutines 的调试探针资源，正式包不需要
+            excludes += "DebugProbesKt.bin"
         }
     }
 }
@@ -134,7 +145,6 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
-    implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.navigation.compose)
@@ -153,18 +163,12 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
 
     implementation(libs.okhttp)
-    implementation(libs.okhttp.logging)
-    implementation(libs.retrofit)
-    implementation(libs.retrofit.kotlinx.serialization)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
 
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
 
-    debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)
-    testImplementation(libs.kotlinx.coroutines.test)
-    testImplementation(libs.okhttp.mockwebserver)
 }

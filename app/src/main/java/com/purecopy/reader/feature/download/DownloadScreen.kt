@@ -99,7 +99,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import kotlinx.coroutines.flow.combine
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -206,11 +206,11 @@ class DownloadViewModel @Inject constructor(
             } else {
                 list.map { group ->
                     group.copy(
-                        title = ChineseConverter.toSimplified(group.title, true),
+                        title = ChineseConverter.toSimplifiedTitle(group.title, true),
                         tasks = group.tasks.map { task ->
                             task.copy(
-                                workTitle = ChineseConverter.toSimplified(task.workTitle, true),
-                                chapterName = ChineseConverter.toSimplified(task.chapterName, true),
+                                workTitle = ChineseConverter.toSimplifiedTitle(task.workTitle, true),
+                                chapterName = ChineseConverter.toSimplifiedTitle(task.chapterName, true),
                             )
                         },
                     )
@@ -726,7 +726,7 @@ fun DownloadScreen(
                 }
                 Box {
                     TextButton(onClick = { showSortMenu = true }) {
-                        Icon(Icons.Rounded.Sort, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(sort.label, style = MaterialTheme.typography.labelLarge)
                     }

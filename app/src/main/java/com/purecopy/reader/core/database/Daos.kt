@@ -155,6 +155,10 @@ interface BookshelfFolderDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(folder: BookshelfFolderEntity)
 
+    /** 合并时本地重复文件夹被收敛到规范 id 后，删除旧重复行（书已重映射到规范 id）。 */
+    @Query("DELETE FROM bookshelf_folders WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
+
     @Query("UPDATE bookshelf_folders SET deletedAt = :at, updatedAt = :at WHERE id = :id")
     suspend fun markDeleted(id: String, at: Long = System.currentTimeMillis())
 

@@ -10,6 +10,7 @@ import com.purecopy.reader.core.database.FolderMaintenance
 import com.purecopy.reader.core.database.PureCopyDatabase
 import com.purecopy.reader.core.database.DailyStatRow
 import com.purecopy.reader.core.database.HistoryWithTime
+import com.purecopy.reader.core.cache.ReaderSessionCache
 import com.purecopy.reader.core.database.ReadingSessionDao
 import com.purecopy.reader.core.database.ReadingSessionEntity
 import com.purecopy.reader.core.database.TopWorkRow
@@ -17,9 +18,12 @@ import com.purecopy.reader.core.database.TypeStatRow
 import com.purecopy.reader.core.database.ReadingHistoryDao
 import com.purecopy.reader.core.database.ReadingHistoryEntity
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
+import com.purecopy.reader.core.text.ChineseConverter
+import com.purecopy.reader.domain.model.ChapterItem
 import com.purecopy.reader.domain.model.ContentType
 import com.purecopy.reader.domain.model.MangaChapterContent
 import com.purecopy.reader.domain.model.MangaPage
+import com.purecopy.reader.domain.model.NovelBlock
 import com.purecopy.reader.domain.model.NovelChapterContent
 import com.purecopy.reader.domain.model.WorkDetail
 import com.purecopy.reader.domain.source.ContentSource
@@ -57,6 +61,7 @@ class LibraryRepository @Inject constructor(
     private val source: ContentSource,
     private val prefs: AppPreferencesRepository,
     private val database: PureCopyDatabase,
+    private val readerSessionCache: ReaderSessionCache,
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -153,6 +158,28 @@ class LibraryRepository @Inject constructor(
     fun repairOrphanFoldersAsync() {
         appScope.launch {
             runCatching { repairOrphanFolderAssignments() }
+        }
+    }
+
+    /**
+     * 修复旧繁简词库写入书架的简体错字（如「显着→显著」「着称→著称」「计画→计划」）。
+     * 只改命中的旧错字组合，未命中的书名原样保留；词库升级时在启动阶段异步执行一次。
+     */
+    suspend fun repairLegacyShelfTitles(): Int = withContext(Dispatchers.IO) {
+        val all = bookshelfDao.getAllWithDeleted()
+        val repaired = all.mapNotNull { book ->
+            val fixed = ChineseConverter.repairLegacyText(book.title)
+            if (fixed != book.title) book.copy(title = fixed) else null
+        }
+        if (repaired.isNotEmpty()) {
+            bookshelfDao.upsertAll(repaired)
+        }
+        repaired.size
+    }
+
+    fun repairLegacyShelfTitlesAsync() {
+        appScope.launch {
+            runCatching { repairLegacyShelfTitles() }
         }
     }
 
@@ -290,12 +317,6 @@ class LibraryRepository @Inject constructor(
     suspend fun getWorkTimeRows(fromMillis: Long, toMillis: Long, limit: Int = 1000): List<TopWorkRow> =
         sessionDao.getTopWorks(fromMillis, toMillis, limit)
 
-    suspend fun importReadingSessions(sessions: List<ReadingSessionEntity>) {
-        if (sessions.isEmpty()) return
-        // 外部导入的会话不沿用来源设备的自增主键，避免与本地已有会话 id 冲突
-        sessionDao.insertAll(sessions.map { it.copy(id = 0L) })
-    }
-
     suspend fun deleteHistory(type: ContentType, pathWord: String) {
         historyDao.markDeleted(source.sourceId, type.name, pathWord)
     }
@@ -391,57 +412,33 @@ class LibraryRepository @Inject constructor(
     }
 
     /**
-     * 短时正文缓存（进程内、LRU）：预加载下一话 / 退出重进 / 来回翻卷时不再重复读盘或打网络。
-     * 与 DetailCache 分开：这里只放已解析好的章节正文，不落盘。
+     * 离线章节目录：只由已完成的下载任务组成（按入队顺序）。
+     * 完全离线且详情缓存被清掉时，详情页与漫画阅读器靠它获得可访问的已下载章节顺序。
      */
-    private val contentCacheLock = Any()
-    private val mangaContentCache = LinkedHashMap<String, Pair<Long, MangaChapterContent>>(16, 0.75f, true)
-    private val novelContentCache = LinkedHashMap<String, Pair<Long, NovelChapterContent>>(8, 0.75f, true)
-
-    private fun cachedManga(key: String): MangaChapterContent? = synchronized(contentCacheLock) {
-        val entry = mangaContentCache[key] ?: return null
-        if (System.currentTimeMillis() - entry.first > CONTENT_CACHE_TTL_MS) {
-            mangaContentCache.remove(key)
-            null
-        } else {
-            entry.second
+    suspend fun getOfflineChapterCatalog(type: ContentType, pathWord: String): List<ChapterItem> =
+        withContext(Dispatchers.IO) {
+            runCatching { downloadTaskDao.getForWork(type.name, pathWord) }
+                .getOrDefault(emptyList())
+                .filter { it.status == "COMPLETED" }
+                .sortedBy { it.createdAt }
+                .mapIndexed { idx, task ->
+                    ChapterItem(
+                        id = task.chapterId,
+                        name = task.chapterName.ifBlank { task.chapterId },
+                        index = idx,
+                        groupPathWord = "default",
+                    )
+                }
         }
-    }
-
-    private fun putMangaCache(key: String, value: MangaChapterContent) = synchronized(contentCacheLock) {
-        mangaContentCache[key] = System.currentTimeMillis() to value
-        while (mangaContentCache.size > MANGA_CACHE_LIMIT) {
-            mangaContentCache.remove(mangaContentCache.keys.first())
-        }
-    }
-
-    private fun cachedNovel(key: String): NovelChapterContent? = synchronized(contentCacheLock) {
-        val entry = novelContentCache[key] ?: return null
-        if (System.currentTimeMillis() - entry.first > CONTENT_CACHE_TTL_MS) {
-            novelContentCache.remove(key)
-            null
-        } else {
-            entry.second
-        }
-    }
-
-    private fun putNovelCache(key: String, value: NovelChapterContent) = synchronized(contentCacheLock) {
-        novelContentCache[key] = System.currentTimeMillis() to value
-        while (novelContentCache.size > NOVEL_CACHE_LIMIT) {
-            novelContentCache.remove(novelContentCache.keys.first())
-        }
-    }
 
     /**
-     * Offline-first manga chapter loader: checks local downloaded chapter before hitting network.
-     * 文件读取 / JSON 解析全部放到 IO 线程，避免下载好的章节在进入时卡主线程；
-     * 命中过的章节留在短时内存缓存里，预加载完成后再翻页可直接零等待复用。
+     * 离线优先的漫画章节加载：本地已下载章节优先 → 读取 [ReaderSessionCache]（同作品保留前/本/后 3 话）→ 网络。
+     * 命中过的章节进入会话缓存池，阅读器回拨/前后话切换不重复请求网络。
      */
     suspend fun loadMangaChapterOfflineFirst(pathWord: String, chapterId: String): MangaChapterContent {
-        val cacheKey = "${source.sourceId}:${ContentType.MANGA.name}:$pathWord:$chapterId"
-        cachedManga(cacheKey)?.let { return it }
+        readerSessionCache.getManga(pathWord, chapterId)?.let { return it }
         return withContext(Dispatchers.IO) {
-            val taskId = cacheKey
+            val taskId = "${source.sourceId}:${ContentType.MANGA.name}:$pathWord:$chapterId"
             val task = downloadTaskDao.getById(taskId)
             if (task != null && task.status == "COMPLETED" && task.localDir.isNotBlank()) {
                 val dir = File(task.localDir)
@@ -460,23 +457,23 @@ class LibraryRepository @Inject constructor(
                         }
                     }.getOrNull()
                     if (local != null) {
-                        putMangaCache(cacheKey, local)
+                        readerSessionCache.putManga(pathWord, chapterId, local)
                         return@withContext local
                     }
                 }
             }
-            source.getMangaChapterContent(pathWord, chapterId).also { putMangaCache(cacheKey, it) }
+            source.getMangaChapterContent(pathWord, chapterId).also {
+                readerSessionCache.putManga(pathWord, chapterId, it)
+            }
         }
     }
 
     /**
-     * Offline-first novel volume loader: checks local downloaded JSON + images before network.
-     * 正文解析体积大，读盘与 JSON 解码不放在主线程；命中后进短时缓存（预加载下一卷直接复用）。
+     * 离线优先的轻小说卷加载：本地已下载内容优先 → [ReaderSessionCache]（同作品保留前/本/后 3 卷）→ 网络。
+     * 网络/缓存统一保存**原文**（rawBody = true），由阅读器按当前繁简开关展示，切换开关时无需重新取数。
      */
     suspend fun loadNovelVolumeOfflineFirst(pathWord: String, volumeId: String): NovelChapterContent {
-        val t2s = runCatching { prefs.current().novelConvertT2S }.getOrDefault(false)
-        val cacheKey = "${source.sourceId}:${ContentType.NOVEL.name}:$pathWord:$volumeId:$t2s"
-        cachedNovel(cacheKey)?.let { return it }
+        readerSessionCache.getNovel(pathWord, volumeId)?.let { return it }
         return withContext(Dispatchers.IO) {
             val taskId = "${source.sourceId}:${ContentType.NOVEL.name}:$pathWord:$volumeId"
             val task = downloadTaskDao.getById(taskId)
@@ -487,19 +484,34 @@ class LibraryRepository @Inject constructor(
                         json.decodeFromString<NovelChapterContent>(contentFile.readText())
                     }.getOrNull()
                     if (local != null) {
-                        putNovelCache(cacheKey, local)
-                        return@withContext local
+                        // 兜底修复旧版本遗漏的插图本地路径（按目录里的实际文件补齐），确保离线可见
+                        val imgDir = File(task.localDir, "images")
+                        var changed = false
+                        val repaired = local.blocks.mapIndexed { idx, block ->
+                            if (block is NovelBlock.Illustration) {
+                                val localImg = File(imgDir, "ill_$idx.img")
+                                if (localImg.exists() && localImg.length() > 0L &&
+                                    block.localPath != localImg.absolutePath
+                                ) {
+                                    changed = true
+                                    block.copy(localPath = localImg.absolutePath)
+                                } else {
+                                    block
+                                }
+                            } else {
+                                block
+                            }
+                        }
+                        val fixed = if (changed) local.copy(blocks = repaired) else local
+                        readerSessionCache.putNovel(pathWord, volumeId, fixed)
+                        return@withContext fixed
                     }
                 }
             }
-            source.getNovelChapterContent(pathWord, volumeId).also { putNovelCache(cacheKey, it) }
+            source.getNovelChapterContent(pathWord, volumeId, rawBody = true).also {
+                readerSessionCache.putNovel(pathWord, volumeId, it)
+            }
         }
-    }
-
-    private companion object {
-        const val CONTENT_CACHE_TTL_MS = 15 * 60 * 1000L
-        const val MANGA_CACHE_LIMIT = 12
-        const val NOVEL_CACHE_LIMIT = 6
     }
 
     fun getDownloadRootDir(): File = File(context.filesDir, "downloads").apply { mkdirs() }

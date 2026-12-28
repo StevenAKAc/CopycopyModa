@@ -138,6 +138,7 @@ class NetworkClientManager @Inject constructor(
         }
     }
 
+    /** 网络工具箱保存设置后立即生效：重建客户端并清理路由/DNS 缓存。 */
     fun applySettingsImmediately(updated: AppSettings) {
         currentSettings = updated
         smartDns.clearCache()

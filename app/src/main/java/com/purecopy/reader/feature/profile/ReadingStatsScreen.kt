@@ -133,7 +133,7 @@ class ReadingStatsViewModel @Inject constructor(
                     typeStats = types,
                     daily = daily,
                     topWorks = if (t2s) {
-                        top.map { it.copy(title = ChineseConverter.toSimplified(it.title, true)) }
+                        top.map { it.copy(title = ChineseConverter.toSimplifiedTitle(it.title, true)) }
                     } else {
                         top
                     },
@@ -167,7 +167,7 @@ class ReadingStatsViewModel @Inject constructor(
                 rows.forEach { row ->
                     val type = if (row.contentType == ContentType.MANGA.name) "漫画" else "轻小说"
                     sb.append(csvCell(type)).append(',')
-                        .append(csvCell(ChineseConverter.toSimplified(row.title, t2s))).append(',')
+                        .append(csvCell(ChineseConverter.toSimplifiedTitle(row.title, t2s))).append(',')
                         .append(row.totalMillis / 60_000L).append(',')
                         .append(row.sessions).append(',')
                         .append(csvCell(TimeFormat.dateFull(row.lastAt))).append(',')

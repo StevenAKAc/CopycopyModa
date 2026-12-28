@@ -86,8 +86,6 @@ class CopyMangaSource @Inject constructor(
     private val filterCache = TtlCache<String, FilterOptions>(30 * 60 * 1000L, 16)
     private val detailCache = TtlCache<String, WorkDetail>(5 * 60 * 1000L, 128)
     private val chaptersCache = TtlCache<String, List<ChapterItem>>(5 * 60 * 1000L, 128)
-    private val mangaPagesCache = TtlCache<String, MangaChapterContent>(20 * 60 * 1000L, 64)
-    private val novelContentCache = TtlCache<String, NovelChapterContent>(20 * 60 * 1000L, 32)
     private val webHtmlCache = TtlCache<String, String>(60 * 1000L, 32)
 
     private suspend fun isT2S(): Boolean = prefs.current().convertTraditionalToSimplified
@@ -749,9 +747,6 @@ class CopyMangaSource @Inject constructor(
         pathWord: String,
         chapterId: String,
     ): MangaChapterContent {
-        val cacheKey = "$pathWord:$chapterId"
-        mangaPagesCache.get(cacheKey)?.let { return it }
-
         val t2s = isT2S()
         val encoded = encodePath(pathWord)
         val chap = encodePath(chapterId)
@@ -762,10 +757,7 @@ class CopyMangaSource @Inject constructor(
             CopyMangaParser.parseMangaChapterDetail(r, t2s)
         }.getOrNull()
 
-        if (fromHot != null && fromHot.pages.isNotEmpty()) {
-            mangaPagesCache.put(cacheKey, fromHot)
-            return fromHot
-        }
+        if (fromHot != null && fromHot.pages.isNotEmpty()) return fromHot
 
         // 2) Fallback: Copy API v3
         val fromApi = runCatching {
@@ -776,17 +768,11 @@ class CopyMangaSource @Inject constructor(
             CopyMangaParser.parseMangaChapterDetail(results, t2s)
         }.getOrNull()
 
-        if (fromApi != null && fromApi.pages.isNotEmpty()) {
-            mangaPagesCache.put(cacheKey, fromApi)
-            return fromApi
-        }
+        if (fromApi != null && fromApi.pages.isNotEmpty()) return fromApi
 
         // 3) Fallback: Web AES decrypt
         val fromWeb = runCatching { fetchMangaChapterFromWeb(pathWord, chapterId, t2s) }.getOrNull()
-        if (fromWeb != null && fromWeb.pages.isNotEmpty()) {
-            mangaPagesCache.put(cacheKey, fromWeb)
-            return fromWeb
-        }
+        if (fromWeb != null && fromWeb.pages.isNotEmpty()) return fromWeb
 
         // 4) Last resort: Ad-blocked WebView
         if (prefs.current().enableWebViewFallback) {
@@ -801,7 +787,6 @@ class CopyMangaSource @Inject constructor(
                     chapterName = chapterId,
                     pages = urls.mapIndexed { idx, u -> MangaPage(idx, u) },
                 )
-                mangaPagesCache.put(cacheKey, res)
                 return res
             }
         }
@@ -865,16 +850,10 @@ class CopyMangaSource @Inject constructor(
         volumeId: String,
         rawBody: Boolean,
     ): NovelChapterContent {
-        // 下载落盘按原文保存；导出与离线阅读再按当前开关决定简繁，避免下载时的开关“锁死”文本。
+        // 章节内容缓存由 ReaderSessionCache 统一按「前/本/后 3 卷」管理，书源只负责取数。
         val t2sTitle = if (rawBody) false else isT2S()
         val t2sBody = if (rawBody) false else isNovelT2S()
-        val cacheKey = "$pathWord:$volumeId:$t2sTitle:$t2sBody"
-        novelContentCache.get(cacheKey)?.let { return it }
-        val loaded = fetchNovelChapterContent(pathWord, volumeId, t2sTitle, t2sBody)
-        if (!loaded.isLocked && loaded.blocks.isNotEmpty()) {
-            novelContentCache.put(cacheKey, loaded)
-        }
-        return loaded
+        return fetchNovelChapterContent(pathWord, volumeId, t2sTitle, t2sBody)
     }
 
     private suspend fun fetchNovelChapterContent(

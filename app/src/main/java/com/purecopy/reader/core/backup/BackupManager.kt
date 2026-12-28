@@ -147,15 +147,16 @@ class BackupManager @Inject constructor(
     suspend fun previewMerge(rawJson: String): SnapshotMerger.Report = withContext(Dispatchers.IO) {
         val payload = decodePayload(rawJson)
         val snapshot = BackupSnapshotCodec.expand(payload)
-        val (folders, _) = SnapshotMerger.mergeFolders(folderDao.getAllWithDeleted(), payload.folders)
-        val (_, bookReport) = SnapshotMerger.mergeBookshelf(
-            local = bookshelfDao.getAllWithDeleted(),
-            remote = snapshot.shelf,
-            validFolderIds = folders.filter { it.deletedAt == 0L }.map { it.id }.toSet(),
+        // 预演与真导入共用同一套「文件夹 + 书架」合并入口，统计口径一致
+        val shelfResult = SnapshotMerger.mergeBookshelfState(
+            localFolders = folderDao.getAllWithDeleted(),
+            remoteFolders = payload.folders,
+            localBooks = bookshelfDao.getAllWithDeleted(),
+            remoteBooks = snapshot.shelf,
         )
         val (_, historyReport) = SnapshotMerger.mergeHistory(historyDao.getAllWithDeleted(), snapshot.history)
         val (_, sessionReport) = SnapshotMerger.mergeSessions(sessionDao.getAll(), snapshot.sessions)
-        bookReport.copy(
+        shelfResult.report.copy(
             historyAdded = historyReport.historyAdded,
             historyUpdated = historyReport.historyUpdated,
             sessionsAdded = sessionReport.sessionsAdded,
@@ -194,19 +195,21 @@ class BackupManager @Inject constructor(
         // 合并前先留一份当前状态，误合并可以手工回滚
         runCatching { writePreMergeSnapshot() }
 
-        // 先合并文件夹（同名视为同一个文件夹），再把书上的 folderId 重映射过来，
-        // 否则跨设备恢复会出现「两个同名文件夹」或书指向不存在的文件夹
-        val (mergedFolders, folderResult) = SnapshotMerger.mergeFolders(folderDao.getAllWithDeleted(), payload.folders)
-        val (remapped, _) = folderResult
-        val validFolderIds = mergedFolders.filter { it.deletedAt == 0L }.map { it.id }.toSet()
-
-        val (mergedShelf, _) = SnapshotMerger.mergeBookshelf(
-            local = bookshelfDao.getAllWithDeleted(),
-            remote = snapshot.shelf,
-            folderRemap = remapped,
-            validFolderIds = validFolderIds,
+        // 文件夹与书架一次性合并：云端文件夹名/归属为基准，本地与云端新增取并集，
+        // 无法解析归属的书归入未分组；文件夹旧 id 与书籍 folderId 在同一入口完成重映射。
+        val localFoldersBefore = folderDao.getAllWithDeleted()
+        val localBooksBefore = bookshelfDao.getAllWithDeleted()
+        val shelfResult = SnapshotMerger.mergeBookshelfState(
+            localFolders = localFoldersBefore,
+            remoteFolders = payload.folders,
+            localBooks = localBooksBefore,
+            remoteBooks = snapshot.shelf,
         )
-        val (mergedHistory, _) = SnapshotMerger.mergeHistory(historyDao.getAllWithDeleted(), snapshot.history)
+        val mergedFolders = shelfResult.folders
+        val mergedShelf = shelfResult.books
+        val mergedFolderIds = mergedFolders.mapTo(HashSet()) { it.id }
+        val obsoleteFolderIds = localFoldersBefore.map { it.id }.filter { it !in mergedFolderIds }
+        val mergedHistory = SnapshotMerger.mergeHistory(historyDao.getAllWithDeleted(), snapshot.history).first
 
         // 关键修复：会话合并后
         // - 本地已有 sid 保留本地自增 id（远端更完整时按该 id 覆盖更新）；
@@ -220,6 +223,7 @@ class BackupManager @Inject constructor(
         val updatedCount = existingToUpdate.count { merged -> localById[merged.id] != merged }
         // 一次事务落库：任一步失败整体回滚，不留下「书/历史已导入但会话缺失」的半恢复状态
         database.withTransaction {
+            if (obsoleteFolderIds.isNotEmpty()) folderDao.deleteByIds(obsoleteFolderIds)
             mergedFolders.forEach { folderDao.upsert(it) }
             if (existingToUpdate.isNotEmpty()) sessionDao.upsertAll(existingToUpdate)
             if (newSessions.isNotEmpty()) sessionDao.insertAll(newSessions)
@@ -363,7 +367,7 @@ class BackupManager @Inject constructor(
         }
         val cleanDir = remoteDir.trim().trim('/')
         val dirUrl = if (cleanDir.isEmpty()) "$cleanBase/" else "$cleanBase/$cleanDir/"
-        // Variant specific file name: the official app (and the debug/mod builds) can share
+        // 按构建变体区分文件名：官方版与调试/墨水屏包共享同一云目录时互不覆盖
         // one WebDAV account without overwriting each other's backup.
         val fileUrl = "${dirUrl}${BACKUP_FILE_PREFIX}${BuildConfig.BACKUP_SUFFIX}.json"
         val auth = Credentials.basic(user, pass)

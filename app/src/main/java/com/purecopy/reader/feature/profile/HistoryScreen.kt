@@ -110,8 +110,8 @@ class HistoryViewModel @Inject constructor(
             val display = if (t2s) {
                 list.map { item ->
                     item.copy(
-                        title = ChineseConverter.toSimplified(item.title, true),
-                        chapterName = ChineseConverter.toSimplified(item.chapterName, true),
+                        title = ChineseConverter.toSimplifiedTitle(item.title, true),
+                        chapterName = ChineseConverter.toSimplifiedTitle(item.chapterName, true),
                     )
                 }
             } else {
@@ -393,8 +393,8 @@ private fun HistoryRow(
     onLongClick: () -> Unit,
 ) {
     val type = runCatching { ContentType.valueOf(item.contentType) }.getOrDefault(ContentType.MANGA)
-    val title = ChineseConverter.toSimplified(item.title, convertT2S)
-    val chapterName = ChineseConverter.toSimplified(item.chapterName, convertT2S)
+    val title = ChineseConverter.toSimplifiedTitle(item.title, convertT2S)
+    val chapterName = ChineseConverter.toSimplifiedTitle(item.chapterName, convertT2S)
 
     ListItem(
         leadingContent = {

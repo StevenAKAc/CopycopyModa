@@ -3,7 +3,6 @@ package com.purecopy.reader.feature.reader
 import android.content.Context
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
-import com.purecopy.reader.domain.model.MangaChapterContent
 import com.purecopy.reader.domain.model.NovelBlock
 import com.purecopy.reader.domain.model.NovelChapterContent
 import java.io.File
@@ -24,8 +23,6 @@ object ReaderPrefetchPolicy {
     const val NOVEL_AHEAD_PAGES = 4
     const val MANGA_PRELOAD_IMAGES = 4
     const val NOVEL_PRELOAD_IMAGES = 3
-    /** 当前章节向后预热的图片页数（提升连续翻页的首帧速度）。 */
-    const val CURRENT_PAGE_PRELOAD_AHEAD = 4
 
     fun shouldPrefetchManga(currentPage: Int, totalPages: Int): Boolean =
         withinTail(currentPage, totalPages, MANGA_AHEAD_PAGES)
@@ -37,21 +34,6 @@ object ReaderPrefetchPolicy {
         if (totalPages <= 0) return false
         val safe = currentPage.coerceIn(0, totalPages - 1)
         return totalPages - 1 - safe <= ahead
-    }
-}
-
-/** 预热漫画下一话前几页：网络图进 Coil 磁盘缓存，本地图提前解码。静默失败不影响阅读。 */
-fun preloadMangaImages(
-    context: Context,
-    chapter: MangaChapterContent,
-    maxPages: Int = ReaderPrefetchPolicy.MANGA_PRELOAD_IMAGES,
-) {
-    val loader = runCatching { SingletonImageLoader.get(context) }.getOrNull() ?: return
-    chapter.pages.take(maxPages).forEach { page ->
-        val model: Any = page.localPath?.takeIf { it.isNotBlank() }?.let { File(it) } ?: page.imageUrl
-        runCatching {
-            loader.enqueue(ImageRequest.Builder(context).data(model).build())
-        }
     }
 }
 

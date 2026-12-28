@@ -86,3 +86,13 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
         db.execSQL("UPDATE bookshelf_folders SET updatedAt = createdAt WHERE updatedAt = 0")
     }
 }
+
+/**
+ * v6：下载任务增加运行令牌 `runToken`。
+ * 防止网络恢复后 WorkManager 自动恢复旧任务（已失败/已被调度器替换）导致实际并发数超过上限。
+ */
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE download_tasks ADD COLUMN runToken TEXT NOT NULL DEFAULT ''")
+    }
+}

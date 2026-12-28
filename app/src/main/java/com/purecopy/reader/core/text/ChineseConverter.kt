@@ -8,7 +8,7 @@ package com.purecopy.reader.core.text
 object ChineseConverter {
 
     /** 词库版本：升级词库时递增，供详情缓存等派生数据做一次失效清理。 */
-    const val DICTIONARY_VERSION = 2
+    const val DICTIONARY_VERSION = 3
 
     private val phrases: Map<String, String> = mapOf(
         "輕小說" to "轻小说",
@@ -223,8 +223,6 @@ object ChineseConverter {
         // 「藉」不参与单字替换（慰藉/狼藉保留藉），「凭藉/藉由/藉助…」简化作「借」
         "憑藉" to "凭借",
         "藉由" to "借由",
-        "藉助" to "借助",
-        "藉以" to "借以",
         "藉機" to "借机",
         "藉著" to "借着",
         "藉此機會" to "借此机会",
@@ -288,6 +286,61 @@ object ChineseConverter {
         "合著" to "合著",
         // 常用软体/日常词
         "計畫" to "计划",
+        // ---- v1.6.7 幂等保护 ----
+        // 上述词组的「简体结果」本身可能再被单字表命中（如 著→着），
+        // 展示层会对已转换过的入库文本再次调用 toSimplified；这里把简体结果自身也钉成不变式，
+        // 否则「显著/编著/论著/著书/著称/著录/遗著/译著/专著」二次转换会变成「显着/编着…」。
+        "著书" to "著书",
+        "编著" to "编著",
+        "论著" to "论著",
+        "显著" to "显著",
+        "著称" to "著称",
+        "著录" to "著录",
+        "遗著" to "遗著",
+        "译著" to "译著",
+        "专著" to "专著",
+    )
+
+    /**
+     * v1.6.7：旧词库（v1.6.6 及更早）已经写进数据库/备份的「简化后错字」修复表。
+     *
+     * 旧词库把「著」无差别转成「着」，或缺少「覆/藉/沈/瞭/計畫」词组；
+     * 这些结果已经是简体（或混合）字面，再次跑标准繁→简规则无法还原（例如「着称」没有对应的繁体词组）。
+     * 这里只登记旧词库确实会产出的错误组合，修正为当前词库的正确简体结果。
+     */
+    private val legacyRepairs: Map<String, String> = mapOf(
+        // 旧版「著→着」误转（含更早版本未保护「著」词组的情况）
+        "着称" to "著称",
+        "着录" to "著录",
+        "着书" to "著书",
+        "着作" to "著作",
+        "着者" to "著者",
+        "着述" to "著述",
+        "着名" to "著名",
+        "显着" to "显著",
+        "遗着" to "遗著",
+        "译着" to "译著",
+        "专着" to "专著",
+        "土着" to "土著",
+        // 旧版「覆/藉/沈/瞭/計畫」词组缺失时被拆成单字后留下的混合结果
+        "覆议" to "复议",
+        "凭藉" to "凭借",
+        "藉机" to "借机",
+        "藉着" to "借着",
+        "藉词" to "借词",
+        "藉助" to "借助",
+        "藉以" to "借以",
+        "沈不住气" to "沉不住气",
+        "沈得住气" to "沉得住气",
+        "沈淀" to "沉淀",
+        "沈没" to "沉没",
+        "沈沦" to "沉沦",
+        "沈积" to "沉积",
+        "沈静" to "沉静",
+        "沈闷" to "沉闷",
+        "沈着" to "沉着",
+        "瞭然于心" to "了然于心",
+        "计画" to "计划",
     )
 
     private const val CHAR_PAIRS =
@@ -424,7 +477,23 @@ object ChineseConverter {
     }
 
     private val maxPhraseLen: Int by lazy { phrases.keys.maxOfOrNull { it.length } ?: 0 }
+    private val maxRepairLen: Int by lazy { legacyRepairs.keys.maxOfOrNull { it.length } ?: 0 }
 
+    /**
+     * 修复旧词库已处理过的简体错字（幂等）。不影响原始繁体文本：
+     * 例如原繁体「著稱」不在修复表中，会走正常词组转换得到「著称」；
+     * 旧词库产物「着称」先被修复回「著称」，再由词组表保持不变。
+     */
+    fun repairLegacyText(input: String): String {
+        if (input.isEmpty() || maxRepairLen == 0) return input
+        return replacePhrases(input, legacyRepairs, maxRepairLen)
+    }
+
+    /**
+     * 正文/通用文本的繁→简转换（幂等，不会二次破坏「显著/编著/论著/著书…」）。
+     * 注意：这里不应用 [repairLegacyText]——正文里「合着双眼」等是正常简体，
+     * 旧词库错字修复只用于书名/标题等短文本（见 [toSimplifiedTitle]）。
+     */
     fun toSimplified(input: String, enabled: Boolean = true): String {
         if (!enabled || input.isEmpty()) return input
         val sb = StringBuilder(input.length)
@@ -446,6 +515,36 @@ object ChineseConverter {
             if (!matched) {
                 val ch = input[i]
                 sb.append(charMap[ch] ?: ch)
+                i++
+            }
+        }
+        return sb.toString()
+    }
+
+    /** 书名/标题展示用：先修复旧词库写入的简体错字，再做转换（幂等）。 */
+    fun toSimplifiedTitle(input: String, enabled: Boolean = true): String {
+        if (!enabled || input.isEmpty()) return input
+        return toSimplified(repairLegacyText(input), true)
+    }
+
+    private fun replacePhrases(input: String, map: Map<String, String>, maxLen: Int): String {
+        val sb = StringBuilder(input.length)
+        var i = 0
+        val len = input.length
+        while (i < len) {
+            var matched = false
+            val tryMax = minOf(maxLen, len - i)
+            for (l in tryMax downTo 2) {
+                val replacement = map[input.substring(i, i + l)]
+                if (replacement != null) {
+                    sb.append(replacement)
+                    i += l
+                    matched = true
+                    break
+                }
+            }
+            if (!matched) {
+                sb.append(input[i])
                 i++
             }
         }

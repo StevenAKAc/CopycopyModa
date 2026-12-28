@@ -19,6 +19,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -26,14 +27,15 @@ import javax.inject.Singleton
  * 下载调度器：**只放行固定数量的章节同时下载**。
  *
  * 队列 + 窗口：
- * - 同时只有 `parallelism`（默认 8，设置里可调 1–16）个章节在跑；
+ * - 同时只有 `parallelism`（默认 8，设置里可调 2–16）个章节在跑；
  * - 一个下完再放行下一个，队列自动往前推；
  * - 处于「需要让带宽」的场景（阅读、详情、首页/分类/排行，或整个 App 在后台）时，
  *   窗口收紧到 2，并主动把超出的在跑章节收回队列，等场景过去再放开；
  * - 其余场景（包括停留在下载管理页）按用户设定数量全速跑。
  *
  * 用 WorkManager 而不是纯内存协程，是为了进程被杀后仍能续跑；但**只在这里入队**，
- * 所以并行数始终由我们说了算。
+ * 所以并行数始终由我们说了算。每次派发同时下发 runToken（DB 同存），
+ * 网络恢复后 WorkManager 自动恢复的旧任务因令牌不匹配会直接退出，不会额外占用并发。
  */
 @Singleton
 class DownloadScheduler @Inject constructor(
@@ -101,7 +103,8 @@ class DownloadScheduler @Inject constructor(
                 runCatching { wm.cancelUniqueWork(task.taskId).result.get() }
                 val fresh = runCatching { dao.getById(task.taskId) }.getOrNull() ?: return@forEach
                 if (fresh.status == STATUS_DOWNLOADING) {
-                    dao.upsert(fresh.copy(status = STATUS_QUEUED, updatedAt = now))
+                    // 清空运行令牌：被收回的旧 Worker 即便还在收尾也不能再写回状态
+                    dao.upsert(fresh.copy(status = STATUS_QUEUED, runToken = "", updatedAt = now))
                 }
             }
         }
@@ -110,17 +113,30 @@ class DownloadScheduler @Inject constructor(
         if (capacity <= 0) return@withLock
         val queued = runCatching { dao.getQueued(capacity) }.getOrDefault(emptyList())
         for (task in queued) {
-            // 先落库占位，避免同一批任务被重复放行
-            dao.upsert(task.copy(status = STATUS_DOWNLOADING, updatedAt = System.currentTimeMillis()))
+            // 先落库占位并写入本次运行令牌：WorkManager 恢复旧任务时令牌不匹配会直接退出，不会额外并发
+            val token = UUID.randomUUID().toString()
+            dao.upsert(
+                task.copy(
+                    status = STATUS_DOWNLOADING,
+                    runToken = token,
+                    updatedAt = System.currentTimeMillis(),
+                )
+            )
             val ok = runCatching {
                 WorkManager.getInstance(context).enqueueUniqueWork(
                     task.taskId,
                     ExistingWorkPolicy.REPLACE,
-                    buildRequest(task.taskId),
+                    buildRequest(task.taskId, token),
                 )
             }.isSuccess
             if (!ok) {
-                dao.upsert(task.copy(status = STATUS_QUEUED, updatedAt = System.currentTimeMillis()))
+                dao.upsert(
+                    task.copy(
+                        status = STATUS_QUEUED,
+                        runToken = "",
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                )
             }
         }
     }
@@ -130,14 +146,19 @@ class DownloadScheduler @Inject constructor(
         if (throttled) delay(FOREGROUND_PAGE_GAP_MS)
     }
 
-    private fun buildRequest(taskId: String) =
+    private fun buildRequest(taskId: String, runToken: String) =
         OneTimeWorkRequestBuilder<ChapterDownloadWorker>()
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
                     .build(),
             )
-            .setInputData(workDataOf("taskId" to taskId))
+            .setInputData(
+                workDataOf(
+                    "taskId" to taskId,
+                    "runToken" to runToken,
+                )
+            )
             .addTag(TAG_DOWNLOAD)
             .build()
 

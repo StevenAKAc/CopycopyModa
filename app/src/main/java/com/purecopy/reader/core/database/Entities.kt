@@ -100,6 +100,12 @@ data class DownloadTaskEntity(
     val totalCount: Int = 0,
     val localDir: String = "",
     val errorMessage: String = "",
+    /**
+     * 本次放行的运行令牌（v1.6.7 起）。
+     * 调度器每次派发写入新令牌并随 WorkManager inputData 下发；Worker 启动/写进度/收尾都校验令牌，
+     * 防止网络恢复后 WorkManager 自动恢复的旧任务（已失败/已被替换）继续下载造成并发超限。
+     */
+    val runToken: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )

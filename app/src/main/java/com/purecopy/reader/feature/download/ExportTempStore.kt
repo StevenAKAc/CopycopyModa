@@ -144,7 +144,7 @@ class ExportTempStore @Inject constructor(
         ExportTempCleanup.usage(context.cacheDir, activeNames.toSet())
     }
 
-    /** 同步清扫（测试/需要立即回收时使用），返回被清理的占用统计。 */
+    /** 同步清扫（需要立即回收/重试时使用），返回被清理的占用统计。 */
     fun sweepOrphans(): TempUsage {
         val (removed, remaining) = synchronized(lock) {
             val protectedNames = activeNames.toSet()

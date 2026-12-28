@@ -260,10 +260,6 @@ class ExportManager @Inject constructor(
         }
     }
 
-    /** 兼容旧调用：只清孤儿临时目录，不碰仍在导出/待保存的活跃目录。 */
-    fun clearCache() {
-        runCatching { tempStore.sweepOrphans() }
-    }
 
     // ---------------------------------------------------------------- ZIP
 

@@ -66,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import android.content.Context
 import android.os.SystemClock
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.AnnotatedString
@@ -79,6 +80,7 @@ import androidx.lifecycle.viewModelScope
 import coil3.compose.AsyncImage
 import com.purecopy.reader.core.database.DownloadTaskEntity
 import com.purecopy.reader.core.cache.DetailCache
+import com.purecopy.reader.core.network.NetworkStatus
 import com.purecopy.reader.core.ui.components.ErrorRetryView
 import com.purecopy.reader.core.ui.LocalAppSnackbar
 import com.purecopy.reader.core.ui.EinkChapterGrid
@@ -91,6 +93,7 @@ import com.purecopy.reader.domain.model.WorkDetail
 import com.purecopy.reader.domain.source.ContentSource
 import com.purecopy.reader.feature.download.DownloadManager
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -146,6 +149,7 @@ data class DetailUiState(
 
 @HiltViewModel
 class DetailViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val source: ContentSource,
     private val libraryRepository: LibraryRepository,
     private val downloadManager: DownloadManager,
@@ -156,16 +160,20 @@ class DetailViewModel @Inject constructor(
     val uiState: StateFlow<DetailUiState> = _uiState.asStateFlow()
 
     private var initializedKey: String = ""
+    private var currentType: ContentType? = null
+    private var currentPath: String = ""
 
     fun load(type: ContentType, pathWord: String, force: Boolean = false) {
         val key = detailCache.keyOf(type, pathWord)
         if (!force && initializedKey == key && _uiState.value.detail != null) return
         initializedKey = key
+        currentType = type
+        currentPath = pathWord
 
         // 缓存命中：先用上次的内容把画面铺满，网络核对放到后台做
         val cached = detailCache.peek(key)
+        val cachedGroup = cached?.detail?.groups?.firstOrNull()?.pathWord ?: "default"
         if (cached != null) {
-            val cachedGroup = cached.detail.groups.firstOrNull()?.pathWord ?: "default"
             val cachedChapters = cached.chaptersByGroup[cachedGroup].orEmpty()
             _uiState.update {
                 it.copy(
@@ -185,6 +193,16 @@ class DetailViewModel @Inject constructor(
         }
 
         observeLibrary(type, pathWord)
+
+        // ⓪ 离线优先：缓存缺失或缓存目录为空时，立即用已完成的下载任务拼出可读详情与章节；
+        //    网络回来后再覆盖为完整详情，完全离线也能从书架/历史/详情直接进入已下载章节。
+        viewModelScope.launch {
+            val offlineNow = !NetworkStatus.isOnline(context)
+            val needFallback = cached == null || cached.chaptersByGroup[cachedGroup].orEmpty().isEmpty()
+            if (needFallback) {
+                applyOfflineFallback(if (offlineNow) "当前离线，已显示已下载章节" else null)
+            }
+        }
 
         // ① 本地进度：一次本地库查询，毫秒级返回。
         //    必须和网络详情分开，否则「进度」要等详情请求回来才落进 UI，
@@ -252,16 +270,60 @@ class DetailViewModel @Inject constructor(
                     mergeChapterDates()
                 }
                 .onFailure { err ->
-                    // 有缓存时失败不打断阅读：保留缓存画面，只在顶部提示
+                    // 有缓存/已下载内容时失败不打断阅读：保留画面，只做顶部提示
+                    val needsFallback = cached == null ||
+                        _uiState.value.detail == null ||
+                        _uiState.value.chapters.isEmpty()
+                    val filled = if (needsFallback) {
+                        applyOfflineFallback("网络不可用，已显示已下载章节")
+                    } else {
+                        false
+                    }
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            error = if (cached == null) err.localizedMessage ?: "加载作品详情失败" else null,
-                            message = if (cached == null) it.message else "网络不可用，正在显示缓存内容",
+                            error = if (it.detail == null) {
+                                err.localizedMessage ?: "加载作品详情失败"
+                            } else {
+                                null
+                            },
+                            message = when {
+                                it.detail == null -> it.message
+                                it.message != null -> it.message
+                                filled -> "网络不可用，已显示已下载章节"
+                                else -> "网络不可用，正在显示缓存内容"
+                            },
                         )
                     }
                 }
         }
+    }
+
+    /** 把本地已下载章节补进详情/章节列表；返回是否实际填充了内容。 */
+    private suspend fun applyOfflineFallback(message: String?): Boolean {
+        val type = currentType ?: return false
+        val path = currentPath.takeIf { it.isNotBlank() } ?: return false
+        val tasks = runCatching { downloadManager.getTasksForWork(type, path) }.getOrDefault(emptyList())
+        val offline = OfflineDetail.build(type, path, tasks) ?: return false
+        var applied = false
+        _uiState.update { cur ->
+            val needDetail = cur.detail == null
+            val needChapters = cur.chapters.isEmpty()
+            if (!needDetail && !needChapters) {
+                cur
+            } else {
+                applied = true
+                cur.copy(
+                    isLoading = false,
+                    detail = cur.detail ?: offline.detail,
+                    chapters = if (needChapters) offline.chapters else cur.chapters,
+                    isLoadingChapters = false,
+                    error = null,
+                    message = message ?: cur.message,
+                )
+            }
+        }
+        return applied
     }
 
     /** 收藏状态与下载进度：与详情请求无关，单独订阅，进页面就开始跟。 */
@@ -346,10 +408,15 @@ class DetailViewModel @Inject constructor(
                     }
                 }
                 .onFailure { err ->
+                    val filled = if (_uiState.value.chapters.isEmpty()) {
+                        applyOfflineFallback("网络不可用，已显示已下载章节")
+                    } else {
+                        false
+                    }
                     _uiState.update {
                         it.copy(
                             isLoadingChapters = false,
-                            message = err.localizedMessage ?: "加载目录失败",
+                            message = if (filled) it.message else err.localizedMessage ?: "加载目录失败",
                         )
                     }
                 }

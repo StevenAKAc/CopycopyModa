@@ -218,4 +218,51 @@ class ChineseConverterTest {
         assertEquals("亚欢劝围岁历面", ChineseConverter.toSimplified("亜歓勧囲歳歴麺", enabled = true))
         assertEquals("龟铺稳烧娘", ChineseConverter.toSimplified("亀舗穏焼嬢", enabled = true))
     }
+
+    /** v1.6.7：旧词库写入的简体错字要能修复，且重复转换必须幂等（书架展示会二次转换入库文本）。 */
+    @Test
+    fun repairsLegacySimplifiedTitlesAndConversionIsIdempotent() {
+        // 旧版「著→着」、缺词组时留下的简体错字
+        val repairs = mapOf(
+            "显着" to "显著",
+            "着书" to "著书",
+            "着称" to "著称",
+            "着录" to "著录",
+            "土着" to "土著",
+            "遗着" to "遗著",
+            "译着" to "译著",
+            "专着" to "专著",
+            "沈淀" to "沉淀",
+            "沈着" to "沉着",
+            "凭藉" to "凭借",
+            "藉机" to "借机",
+            "计画" to "计划",
+            "覆议" to "复议",
+            "瞭然于心" to "了然于心",
+        )
+        repairs.forEach { (wrong, right) ->
+            assertEquals("修复 $wrong", right, ChineseConverter.repairLegacyText(wrong))
+            assertEquals("标题转换 $wrong", right, ChineseConverter.toSimplifiedTitle(wrong, enabled = true))
+        }
+        // 正文转换不做旧错字修复，避免误伤正常简体（如「合着双眼」）
+        assertEquals("他合着双眼", ChineseConverter.toSimplified("他合着雙眼", enabled = true))
+
+        // 无论是原始繁体还是已经是简体，转换两次必须与一次一致；
+        // 尤其防止「显著/编著/论著/著书/著称/著录/遗著/译著/专著」被二次转换成「显着/编着…」。
+        val samples = listOf(
+            "顯著", "編著", "論著", "著書", "著稱", "著錄", "遺著", "譯著", "專著",
+            "合著", "土著", "著名", "著作", "姊妹", "瞭解", "反覆", "憑藉", "沈默", "計畫",
+        )
+        samples.forEach { raw ->
+            val once = ChineseConverter.toSimplified(raw, enabled = true)
+            val twice = ChineseConverter.toSimplified(once, enabled = true)
+            assertEquals("二次转换应保持幂等: $raw -> $once", once, twice)
+        }
+        assertEquals("显著", ChineseConverter.toSimplified("顯著", enabled = true))
+        assertEquals("编著", ChineseConverter.toSimplified("編著", enabled = true))
+        assertEquals("论著", ChineseConverter.toSimplified("論著", enabled = true))
+        assertEquals("著书", ChineseConverter.toSimplified("著書", enabled = true))
+        assertEquals("著称", ChineseConverter.toSimplified("著稱", enabled = true))
+        assertEquals("著录", ChineseConverter.toSimplified("著錄", enabled = true))
+    }
 }

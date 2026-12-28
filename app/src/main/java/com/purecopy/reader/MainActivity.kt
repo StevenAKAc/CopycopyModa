@@ -9,6 +9,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import com.purecopy.reader.core.cache.ReaderSessionCache
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.datastore.ThemeMode
 import com.purecopy.reader.core.ui.EinkLauncherIcon
@@ -17,6 +18,7 @@ import com.purecopy.reader.core.ui.theme.PureCopyTheme
 import com.purecopy.reader.feature.download.DownloadThrottleGate
 import com.purecopy.reader.feature.download.ExportCenter
 import com.purecopy.reader.feature.main.PureCopyRoot
+import com.purecopy.reader.feature.reader.ReaderImageLoader
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import android.content.pm.ActivityInfo
@@ -43,6 +45,12 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var exportCenter: ExportCenter
+
+    @Inject
+    lateinit var readerSessionCache: ReaderSessionCache
+
+    @Inject
+    lateinit var readerImageLoader: ReaderImageLoader
 
     /**
      * 音量键翻页：当前页面有翻页条时（首页/书架/分类/排行/搜索/详情/目录）由它接管，
@@ -74,6 +82,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 完全退出后重新进入（含进程被缓存仍存活的情况）：清空阅读器 3 章缓存池与页面文件；
+        // 冷启动由 PureCopyApp 负责，这里覆盖 Activity 重建的首次启动，配置变化重建时不清理。
+        if (savedInstanceState == null && !isChangingConfigurations) {
+            readerSessionCache.clearAll()
+            readerImageLoader.resetAll()
+        }
         enableEdgeToEdge()
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=

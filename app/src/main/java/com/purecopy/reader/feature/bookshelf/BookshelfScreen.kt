@@ -953,7 +953,7 @@ private fun FolderBar(
             FilterChip(
                 selected = selectedFolderId == "",
                 onClick = { onSelect("") },
-                label = { Text("未分类") },
+                label = { Text("未分组") },
             )
         }
         items(folders, key = { it.id }) { folder ->
@@ -1149,9 +1149,9 @@ private sealed interface FolderDialogTarget {
 private fun BookshelfEntity.displayText(convertT2S: Boolean): BookshelfEntity {
     if (!convertT2S) return this
     return copy(
-        title = ChineseConverter.toSimplified(title, true),
-        authors = ChineseConverter.toSimplified(authors, true),
-        lastReadChapterName = ChineseConverter.toSimplified(lastReadChapterName, true),
-        remoteLatestChapterName = ChineseConverter.toSimplified(remoteLatestChapterName, true),
+        title = ChineseConverter.toSimplifiedTitle(title, true),
+        authors = ChineseConverter.toSimplifiedTitle(authors, true),
+        lastReadChapterName = ChineseConverter.toSimplifiedTitle(lastReadChapterName, true),
+        remoteLatestChapterName = ChineseConverter.toSimplifiedTitle(remoteLatestChapterName, true),
     )
 }

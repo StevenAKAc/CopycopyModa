@@ -9,6 +9,7 @@ import com.purecopy.reader.core.database.MIGRATION_1_2
 import com.purecopy.reader.core.database.MIGRATION_2_3
 import com.purecopy.reader.core.database.MIGRATION_3_4
 import com.purecopy.reader.core.database.MIGRATION_4_5
+import com.purecopy.reader.core.database.MIGRATION_5_6
 import com.purecopy.reader.core.database.PureCopyDatabase
 import com.purecopy.reader.core.database.ReadingHistoryDao
 import com.purecopy.reader.core.database.ReadingSessionDao
@@ -33,7 +34,7 @@ object DatabaseModule {
             context,
             PureCopyDatabase::class.java,
             "purecopy.db",
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).fallbackToDestructiveMigration().build()
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).fallbackToDestructiveMigration().build()
     }
 
     @Provides
