@@ -47,6 +47,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.purecopy.reader.core.ui.components.PillFilterChip
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -261,10 +262,10 @@ fun ReadingStatsScreen(
             add(EinkModule("year") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     years.forEach { year ->
-                        FilterChip(
+                        PillFilterChip(
                             selected = year == currentYear,
                             onClick = { viewModel.selectYear(year) },
-                            label = { Text("$year 年") },
+                            label = "$year 年",
                         )
                     }
                 }

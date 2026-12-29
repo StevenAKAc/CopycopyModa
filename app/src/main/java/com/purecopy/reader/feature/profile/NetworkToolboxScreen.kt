@@ -50,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.purecopy.reader.core.ui.components.PillFilterChip
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -204,10 +205,10 @@ fun NetworkToolboxScreen(
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CopyMangaDefaults.PRESET_API_HOSTS.forEach { preset ->
-                            FilterChip(
+                            PillFilterChip(
                                 selected = apiHost.trim() == preset,
                                 onClick = { apiHost = preset },
-                                label = { Text(preset) },
+                                label = preset,
                             )
                         }
                     }
@@ -227,15 +228,15 @@ fun NetworkToolboxScreen(
                     HorizontalDivider()
                     Text("CDN 线路与协议头", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
+                        PillFilterChip(
                             selected = cdnRegion == 1,
                             onClick = { cdnRegion = 1 },
-                            label = { Text("大陆线路 (region=1)") },
+                            label = "大陆线路 (region=1)",
                         )
-                        FilterChip(
+                        PillFilterChip(
                             selected = cdnRegion == 0,
                             onClick = { cdnRegion = 0 },
-                            label = { Text("海外线路 (region=0)") },
+                            label = "海外线路 (region=0)",
                         )
                     }
                 }
@@ -316,10 +317,10 @@ fun NetworkToolboxScreen(
                     Text("内置代理配置", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ProxyMode.entries.forEach { mode ->
-                            FilterChip(
+                            PillFilterChip(
                                 selected = proxyMode == mode,
                                 onClick = { proxyMode = mode },
-                                label = { Text(mode.label) },
+                                label = mode.label,
                             )
                         }
                     }

@@ -79,6 +79,7 @@ import com.purecopy.reader.core.ui.EinkModule
 import com.purecopy.reader.core.ui.EinkModulePager
 import com.purecopy.reader.core.ui.LocalAppSnackbar
 import com.purecopy.reader.core.ui.LocalEinkMode
+import com.purecopy.reader.core.ui.components.PillFilterChip
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.datastore.AppSettings
 import com.purecopy.reader.core.datastore.ThemeMode
@@ -353,11 +354,10 @@ fun ProfileScreen(
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(2, 4, 6, 8, 12, 16).forEach { value ->
-                            ProfileChip(
+                            PillFilterChip(
                                 selected = settings.downloadParallelism == value,
                                 onClick = { viewModel.setDownloadParallelism(value) },
                                 label = "$value",
-                                eink = eink,
                             )
                         }
                     }
@@ -429,11 +429,10 @@ fun ProfileScreen(
                                 ThemeMode.LIGHT to "浅色",
                                 ThemeMode.DARK to "深色",
                             ).forEach { (mode, label) ->
-                                ProfileChip(
+                                PillFilterChip(
                                     selected = settings.themeMode == mode,
                                     onClick = { viewModel.setTheme(mode, settings.dynamicColor) },
                                     label = label,
-                                    eink = eink,
                                 )
                             }
                         }
@@ -611,17 +610,15 @@ private fun CopyLoginDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ProfileChip(
+                    PillFilterChip(
                         selected = !useToken,
                         onClick = { useToken = false },
                         label = "账号密码",
-                        eink = eink,
                     )
-                    ProfileChip(
+                    PillFilterChip(
                         selected = useToken,
                         onClick = { useToken = true },
                         label = "Token 导入",
-                        eink = eink,
                     )
                 }
                 if (!useToken) {
@@ -659,41 +656,6 @@ private fun CopyLoginDialog(
             OutlinedButton(onClick = onDismiss) { Text("取消") }
         },
     )
-}
-
-@Composable
-private fun ProfileChip(
-    selected: Boolean,
-    onClick: () -> Unit,
-    label: String,
-    eink: Boolean,
-) {
-    if (eink) {
-        // 墨水屏：选中的黑底白字加粗，未选中纯白底 + 纯黑描边，灰阶下对比最清楚
-        FilterChip(
-            selected = selected,
-            onClick = onClick,
-            label = {
-                Text(
-                    label,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                )
-            },
-            colors = FilterChipDefaults.filterChipColors(
-                containerColor = Color.White,
-                labelColor = Color.Black,
-                selectedContainerColor = Color.Black,
-                selectedLabelColor = Color.White,
-            ),
-            border = BorderStroke(if (selected) 2.dp else 1.dp, Color.Black),
-        )
-    } else {
-        FilterChip(
-            selected = selected,
-            onClick = onClick,
-            label = { Text(label) },
-        )
-    }
 }
 
 @Composable

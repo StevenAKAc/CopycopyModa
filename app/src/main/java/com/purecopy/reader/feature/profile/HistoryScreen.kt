@@ -20,7 +20,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
@@ -38,6 +40,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -48,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,7 +67,11 @@ import com.purecopy.reader.core.time.TimeFormat
 import com.purecopy.reader.core.ui.EinkPagedList
 import com.purecopy.reader.core.ui.LocalAppSnackbar
 import com.purecopy.reader.core.ui.LocalEinkMode
+import com.purecopy.reader.core.ui.components.EinkSelectMark
 import com.purecopy.reader.core.ui.components.EmptyStateView
+import com.purecopy.reader.core.ui.components.PillButton
+import com.purecopy.reader.core.ui.components.PillFilterChip
+import com.purecopy.reader.core.ui.components.SelectionBar
 import com.purecopy.reader.data.repository.LibraryRepository
 import com.purecopy.reader.domain.model.ContentType
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -235,6 +243,16 @@ fun HistoryScreen(
     Scaffold(
         topBar = {
             TopAppBar(
+                colors = if (eink) {
+                    TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.White,
+                        titleContentColor = Color.Black,
+                        navigationIconContentColor = Color.Black,
+                        actionIconContentColor = Color.Black,
+                    )
+                } else {
+                    TopAppBarDefaults.topAppBarColors()
+                },
                 navigationIcon = {
                     IconButton(onClick = { if (selecting) viewModel.clearSelection() else onBack() }) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
@@ -242,33 +260,64 @@ fun HistoryScreen(
                 },
                 title = {
                     Text(
-                        if (selecting) "已选 ${selectedKeys.size} 条"
+                        if (selecting) "批量选择"
                         else "阅读历史（$totalCount）",
                     )
                 },
                 actions = {
-                    when {
-                        selecting -> {
-                            TextButton(onClick = { viewModel.selectAll(items.map { historyKey(it) }.toSet()) }) {
-                                Text("全选")
-                            }
-                            IconButton(onClick = { showDeleteConfirm = true }) {
-                                Icon(Icons.Rounded.DeleteSweep, contentDescription = "删除所选")
-                            }
+                    if (!selecting) {
+                        IconButton(onClick = { showSearch = !showSearch }) {
+                            Icon(Icons.Rounded.Search, contentDescription = "搜索阅读历史")
                         }
-                        else -> {
-                            IconButton(onClick = { showSearch = !showSearch }) {
-                                Icon(Icons.Rounded.Search, contentDescription = "搜索阅读历史")
-                            }
-                            if (totalCount > 0) {
-                                IconButton(onClick = { showClearConfirm = true }) {
-                                    Icon(Icons.Rounded.DeleteSweep, contentDescription = "清空阅读历史")
-                                }
+                        if (totalCount > 0) {
+                            IconButton(onClick = { showClearConfirm = true }) {
+                                Icon(Icons.Rounded.DeleteSweep, contentDescription = "清空阅读历史")
                             }
                         }
                     }
                 },
             )
+        },
+        bottomBar = {
+            if (selecting) {
+                val allKeys = items.map { historyKey(it) }.toSet()
+                val allSelected = allKeys.isNotEmpty() && selectedKeys.size >= allKeys.size
+                SelectionBar(
+                    title = "已选 ${selectedKeys.size} 条",
+                    subtitle = if (eink) {
+                        "共 $totalCount 条，可继续点选或翻页"
+                    } else {
+                        "共 $totalCount 条，可继续点选"
+                    },
+                    headerActions = {
+                        PillButton(
+                            text = if (allSelected) "全不选" else "全选",
+                            icon = Icons.Rounded.Checklist,
+                            compact = true,
+                            onClick = {
+                                if (allSelected) viewModel.clearSelection() else viewModel.selectAll(allKeys)
+                            },
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        PillButton(
+                            text = "完成",
+                            icon = Icons.Rounded.Check,
+                            compact = true,
+                            onClick = { viewModel.clearSelection() },
+                        )
+                    },
+                    actions = {
+                        PillButton(
+                            text = "删除所选",
+                            icon = Icons.Rounded.DeleteSweep,
+                            danger = true,
+                            enabled = selectedKeys.isNotEmpty(),
+                            onClick = { showDeleteConfirm = true },
+                            modifier = Modifier.weight(1f),
+                        )
+                    },
+                )
+            }
         },
     ) { innerPadding ->
         Column(
@@ -296,10 +345,10 @@ fun HistoryScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 HistoryFilter.entries.forEach { option ->
-                    FilterChip(
+                    PillFilterChip(
                         selected = filter == option,
                         onClick = { viewModel.setFilter(option) },
-                        label = { Text(option.label) },
+                        label = option.label,
                     )
                 }
             }
@@ -344,6 +393,7 @@ fun HistoryScreen(
                             }
                         },
                         onLongClick = { viewModel.toggleSelection(historyKey(item)) },
+                        eink = true,
                     )
                 }
             } else {
@@ -377,6 +427,7 @@ fun HistoryScreen(
                                                 }
                                             },
                                             onLongClick = { viewModel.toggleSelection(historyKey(entry)) },
+                                            eink = false,
                                         )
                                     }
                                 }
@@ -453,6 +504,7 @@ private fun HistoryRow(
     checked: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    eink: Boolean = false,
 ) {
     val type = runCatching { ContentType.valueOf(item.contentType) }.getOrDefault(ContentType.MANGA)
     val title = ChineseConverter.toSimplifiedTitle(item.title, convertT2S)
@@ -462,7 +514,11 @@ private fun HistoryRow(
         leadingContent = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (selecting) {
-                    Checkbox(checked = checked, onCheckedChange = { onClick() })
+                    if (eink) {
+                        EinkSelectMark(checked = checked, modifier = Modifier.padding(end = 6.dp))
+                    } else {
+                        Checkbox(checked = checked, onCheckedChange = { onClick() })
+                    }
                 }
                 AsyncImage(
                     model = item.cover,
@@ -492,7 +548,7 @@ private fun HistoryRow(
                 )
             }
         },
-        trailingContent = if (selecting && checked) {
+        trailingContent = if (selecting && checked && !eink) {
             {
                 Icon(
                     Icons.Rounded.CheckCircle,

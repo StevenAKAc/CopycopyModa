@@ -25,16 +25,18 @@ internal object DownloadListQuery {
                 group.tasks.any { it.chapterName.contains(keyword, ignoreCase = true) }
             typeOk && keywordOk
         }
+        if (sort == DownloadSort.NAME) {
+            // 名称按普通话拼音严格排序（内置拼音表+词组读音）；同音/同名再按 key 稳定兜底
+            return NameOrdering.sortBy(
+                items = filtered,
+                selector = { it.title },
+                ascending = ascending,
+                tieBreaker = { a, b -> a.key.compareTo(b.key) },
+            )
+        }
         val cmp: Comparator<DownloadWorkGroup> = when (sort) {
             DownloadSort.RECENT -> compareBy { it.latestAt }
-            // 名称按普通话拼音排序（不是 Unicode 码点）；同音/同名再按 key 稳定兜底
-            DownloadSort.NAME -> {
-                val name = NameOrdering.comparator()
-                Comparator { a, b ->
-                    val c = name.compare(a.title, b.title)
-                    if (c != 0) c else a.key.compareTo(b.key)
-                }
-            }
+            DownloadSort.NAME -> error("NAME handled above")
             DownloadSort.SIZE -> compareBy { it.sizeBytes }
             DownloadSort.CHAPTERS -> compareBy { it.tasks.size }
         }

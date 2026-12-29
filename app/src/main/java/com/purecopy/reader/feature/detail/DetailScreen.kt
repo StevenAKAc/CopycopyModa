@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -56,6 +57,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -70,6 +72,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import android.content.Context
 import android.os.SystemClock
 import androidx.compose.ui.layout.ContentScale
@@ -90,6 +93,8 @@ import com.purecopy.reader.core.ui.LocalAppSnackbar
 import com.purecopy.reader.core.ui.EinkChapterGrid
 import com.purecopy.reader.core.ui.LocalEinkMode
 import com.purecopy.reader.core.ui.components.LoadingBox
+import com.purecopy.reader.core.ui.components.PillButton
+import com.purecopy.reader.core.ui.components.PillFilterChip
 import com.purecopy.reader.data.repository.LibraryRepository
 import com.purecopy.reader.domain.model.ChapterItem
 import com.purecopy.reader.domain.model.ContentType
@@ -588,6 +593,16 @@ fun DetailScreen(
     Scaffold(
         topBar = {
             TopAppBar(
+                colors = if (eink) {
+                    TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.White,
+                        titleContentColor = Color.Black,
+                        navigationIconContentColor = Color.Black,
+                        actionIconContentColor = Color.Black,
+                    )
+                } else {
+                    TopAppBarDefaults.topAppBarColors()
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
@@ -606,9 +621,13 @@ fun DetailScreen(
                 },
                 actions = {
                     if (state.downloadMode) {
-                        TextButton(onClick = viewModel::selectAllForDownload) {
-                            Text("全选")
-                        }
+                        PillButton(
+                            text = "全选",
+                            icon = Icons.Rounded.Checklist,
+                            compact = true,
+                            onClick = viewModel::selectAllForDownload,
+                        )
+                        Spacer(Modifier.width(4.dp))
                         IconButton(onClick = viewModel::toggleDownloadMode) {
                             Icon(Icons.Rounded.Close, contentDescription = "取消")
                         }
@@ -638,20 +657,16 @@ fun DetailScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (state.downloadMode) {
-                                Button(
-                                    onClick = viewModel::startBatchDownload,
+                                PillButton(
+                                    text = if (state.selectedForDownload.isEmpty()) "下载所选"
+                                    else "下载(${state.selectedForDownload.size})",
+                                    icon = Icons.Rounded.Download,
+                                    primary = true,
                                     enabled = state.selectedForDownload.isNotEmpty(),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(40.dp),
-                                ) {
-                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        text = if (state.selectedForDownload.isEmpty()) "下载所选"
-                                        else "下载(${state.selectedForDownload.size})",
-                                        maxLines = 1,
-                                    )
-                                }
+                                    compact = true,
+                                    height = 40.dp,
+                                    onClick = viewModel::startBatchDownload,
+                                )
                                 Spacer(Modifier.width(4.dp))
                             }
                             Box(modifier = Modifier.weight(1f)) {
@@ -1087,20 +1102,20 @@ fun DetailScreen(
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                     ) {
                                         detail.groups.forEach { g ->
-                                            FilterChip(
+                                            PillFilterChip(
                                                 selected = state.selectedGroup == g.pathWord,
                                                 onClick = { viewModel.selectGroup(g.pathWord) },
-                                                label = { Text(g.name) },
+                                                label = g.name,
                                             )
                                         }
                                     }
                                 } else {
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         items(detail.groups, key = { it.pathWord }) { g ->
-                                            FilterChip(
+                                            PillFilterChip(
                                                 selected = state.selectedGroup == g.pathWord,
                                                 onClick = { viewModel.selectGroup(g.pathWord) },
-                                                label = { Text(g.name) },
+                                                label = g.name,
                                             )
                                         }
                                     }

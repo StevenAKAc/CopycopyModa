@@ -50,6 +50,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.purecopy.reader.core.AppEvents
 import com.purecopy.reader.core.ui.components.ContentTypeSegmentedBar
+import com.purecopy.reader.core.ui.components.PillFilterChip
 import com.purecopy.reader.core.ui.components.EmptyStateView
 import com.purecopy.reader.core.ui.components.ErrorRetryView
 import com.purecopy.reader.core.ui.components.LoadingBox
@@ -318,10 +319,10 @@ fun SearchScreen(
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                FilterChip(
+                PillFilterChip(
                     selected = state.exactMatch,
                     onClick = { viewModel.setExactMatch(!state.exactMatch) },
-                    label = { Text("精准匹配") },
+                    label = "精准匹配",
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(

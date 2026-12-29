@@ -97,6 +97,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.purecopy.reader.core.ui.components.PillFilterChip
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -1406,14 +1407,14 @@ fun MangaReaderScreen(
                 Text("漫画阅读设置", style = MaterialTheme.typography.titleMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MangaReadMode.entries.forEach { mode ->
-                        FilterChip(
+                        PillFilterChip(
                             selected = settings.mangaReadMode == mode,
                             onClick = {
                                 viewModel.updateSettings(mode = mode)
                                 // 选完翻页模式就该收起面板，这属于「提交型」选择
                                 showSettingsSheet = false
                             },
-                            label = { Text(mode.label) },
+                            label = mode.label,
                         )
                     }
                 }

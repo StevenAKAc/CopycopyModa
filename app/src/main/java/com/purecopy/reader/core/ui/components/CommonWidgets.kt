@@ -113,6 +113,8 @@ fun WorkGridCard(
     onLongClick: (() -> Unit)? = null,
     /** 批量选择模式下的选中态（描边 + 左上角勾选圆标） */
     selected: Boolean = false,
+    /** 批量选择模式：墨水屏下未选中的卡片也显示空心圆框，明确提示可点选 */
+    selectionMode: Boolean = false,
 ) {
     val eink = com.purecopy.reader.core.ui.LocalEinkMode.current
     val placeholderColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -229,6 +231,17 @@ fun WorkGridCard(
                             modifier = Modifier.size(15.dp),
                         )
                     }
+                } else if (eink && selectionMode) {
+                    // 墨水屏批量选择：未选中卡片左上角给空心圆提示，选中后变实心黑底白勾
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(5.dp)
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .border(1.5.dp, Color.Black, CircleShape),
+                    )
                 }
 
                 val caption = work.lastChapterName ?: work.statusDisplay

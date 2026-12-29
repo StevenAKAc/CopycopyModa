@@ -99,6 +99,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.purecopy.reader.core.ui.components.PillFilterChip
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -1010,14 +1011,14 @@ fun NovelReaderScreen(
                 // Page mode
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NovelPageMode.entries.forEach { mode ->
-                        FilterChip(
+                        PillFilterChip(
                             selected = settings.novelPageMode == mode,
                             onClick = {
                                 viewModel.updateNovelSettings(pageMode = mode)
                                 // 翻页模式是「提交型」选择，选完就收起面板
                                 showTypographySheet = false
                             },
-                            label = { Text(mode.label) },
+                            label = mode.label,
                         )
                     }
                 }
@@ -1042,10 +1043,11 @@ fun NovelReaderScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         val currentWeight = NovelFonts.normalize(settings.novelFontWeight)
                         NovelFonts.options.forEach { opt ->
-                            FilterChip(
+                            PillFilterChip(
                                 selected = currentWeight == opt.weight,
                                 onClick = { viewModel.updateNovelSettings(fontWeight = opt.weight) },
-                                label = {
+                                label = opt.label,
+                                labelContent = {
                                     Text(
                                         opt.label,
                                         fontFamily = NovelFonts.family(opt.weight, settings.novelUseSerifFont, settings.novelCustomFontPath),
@@ -1083,15 +1085,15 @@ fun NovelReaderScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    FilterChip(
+                    PillFilterChip(
                         selected = !settings.novelUseSerifFont && settings.novelCustomFontPath.isBlank(),
                         onClick = { viewModel.updateNovelSettings(useSerifFont = false, customFontPath = "") },
-                        label = { Text("默认黑体") },
+                        label = "默认黑体",
                     )
-                    FilterChip(
+                    PillFilterChip(
                         selected = settings.novelUseSerifFont && settings.novelCustomFontPath.isBlank(),
                         onClick = { viewModel.updateNovelSettings(useSerifFont = true, customFontPath = "") },
-                        label = { Text("典雅宋体") },
+                        label = "典雅宋体",
                     )
                     OutlinedButton(onClick = { fontPicker.launch(arrayOf("font/*", "application/octet-stream", "*/*")) }) {
                         Icon(Icons.Rounded.FontDownload, contentDescription = null, modifier = Modifier.size(16.dp))

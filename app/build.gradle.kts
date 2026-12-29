@@ -26,11 +26,11 @@ val einkBuild = (project.findProperty("eink") as String?)?.toBoolean() == true
 // ===== 全局版本声明（6 位 versionCode）=====
 // 规则：versionCode = 主版本 × 100000 + 次版本 × 100 + 修订版本。
 // 次版本与修订版本各占两位十进制切片，按普通十进制加法自然进位：
-//   1.6.7 → 100607，1.6.8 → 100608，1.6.15 → 100615，1.6.99 → 100699，1.7.0 → 100700。
+//   1.6.7 → 100607，1.6.8 → 100608，1.6.9 → 100609，1.6.15 → 100615，1.6.99 → 100699，1.7.0 → 100700。
 // 包名与签名密钥保持不变时，同一 versionCode / 更高 versionCode 均可直接覆盖安装（不降级即可）。
 val appVersionMajor = 1
 val appVersionMinor = 6
-val appVersionPatch = 8
+val appVersionPatch = 9
 val appVersionName = "$appVersionMajor.$appVersionMinor.$appVersionPatch"
 val appVersionCode = appVersionMajor * 100_000 + appVersionMinor * 100 + appVersionPatch
 

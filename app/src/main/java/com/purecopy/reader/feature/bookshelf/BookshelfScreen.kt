@@ -1,12 +1,16 @@
 package com.purecopy.reader.feature.bookshelf
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +22,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -40,6 +45,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +61,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -67,6 +75,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,6 +89,9 @@ import com.purecopy.reader.core.text.ChineseConverter
 import com.purecopy.reader.core.ui.LocalAppSnackbar
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.ui.components.ContentTypeSegmentedBar
+import com.purecopy.reader.core.ui.components.PillButton
+import com.purecopy.reader.core.ui.components.PillFilterChip
+import com.purecopy.reader.core.ui.components.SelectionBar
 import com.purecopy.reader.core.ui.components.EmptyStateView
 import com.purecopy.reader.core.ui.components.WorkGridCard
 import com.purecopy.reader.data.repository.LibraryRepository
@@ -429,6 +442,16 @@ fun BookshelfScreen(
     Scaffold(
         topBar = {
             TopAppBar(
+                colors = if (einkMode) {
+                    TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.White,
+                        titleContentColor = Color.Black,
+                        navigationIconContentColor = Color.Black,
+                        actionIconContentColor = Color.Black,
+                    )
+                } else {
+                    TopAppBarDefaults.topAppBarColors()
+                },
                 title = {
                     ContentTypeSegmentedBar(
                         selected = state.contentType,
@@ -496,46 +519,52 @@ fun BookshelfScreen(
         },
         bottomBar = {
             if (selectionMode) {
-                Surface(tonalElevation = 3.dp) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = if (selectedKeys.isEmpty()) "点选作品后可批量操作" else "已选 ${selectedKeys.size} 部作品",
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(
-                                onClick = {
-                                    val allKeys = shelfItems.map { shelfKey(it) }.toSet()
-                                    selectedKeys = if (allKeys.isNotEmpty() && selectedKeys.size >= allKeys.size) {
-                                        emptySet()
-                                    } else {
-                                        allKeys
-                                    }
-                                },
-                            ) {
-                                val allKeys = shelfItems.map { shelfKey(it) }.toSet()
-                                Text(if (allKeys.isNotEmpty() && selectedKeys.size >= allKeys.size) "全不选" else "全选")
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(
-                                onClick = { showBatchMoveSheet = true },
-                                enabled = selectedItems.isNotEmpty(),
-                            ) { Text("移动到文件夹") }
-                            TextButton(
-                                onClick = { showBatchRemoveConfirm = true },
-                                enabled = selectedItems.isNotEmpty(),
-                            ) { Text("取消收藏", color = MaterialTheme.colorScheme.error) }
-                            Spacer(Modifier.weight(1f))
-                            TextButton(onClick = { exitSelection() }) { Text("完成") }
-                        }
-                    }
+                val allKeys = shelfItems.map { shelfKey(it) }.toSet()
+                val allSelected = allKeys.isNotEmpty() && selectedKeys.size >= allKeys.size
+                val toggleAll = {
+                    selectedKeys = if (allSelected) emptySet() else allKeys
                 }
+                SelectionBar(
+                    title = "已选 ${selectedKeys.size} 部作品",
+                    subtitle = if (selectedKeys.isEmpty()) {
+                        "点选作品后可批量操作（共 ${shelfItems.size} 部）"
+                    } else {
+                        "共 ${shelfItems.size} 部，可继续点选或翻页"
+                    },
+                    headerActions = {
+                        PillButton(
+                            text = if (allSelected) "全不选" else "全选",
+                            icon = Icons.Rounded.Checklist,
+                            compact = true,
+                            onClick = toggleAll,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        PillButton(
+                            text = "完成",
+                            icon = Icons.Rounded.Check,
+                            compact = true,
+                            onClick = { exitSelection() },
+                        )
+                    },
+                    actions = {
+                        PillButton(
+                            text = "移动到文件夹",
+                            icon = Icons.Rounded.Folder,
+                            primary = true,
+                            enabled = selectedItems.isNotEmpty(),
+                            onClick = { showBatchMoveSheet = true },
+                            modifier = Modifier.weight(1f),
+                        )
+                        PillButton(
+                            text = "取消收藏",
+                            icon = Icons.Rounded.Close,
+                            enabled = selectedItems.isNotEmpty(),
+                            danger = true,
+                            onClick = { showBatchRemoveConfirm = true },
+                            modifier = Modifier.weight(1f),
+                        )
+                    },
+                )
             }
         },
     ) { innerPadding ->
@@ -570,6 +599,7 @@ fun BookshelfScreen(
                 folders = folders,
                 selectedFolderId = filter.folderId,
                 totalCount = shelfItems.size,
+                eink = einkMode,
                 onSelect = viewModel::selectFolder,
                 onCreate = { folderDialog = FolderDialogTarget.Create() },
                 onManage = { folderDialog = FolderDialogTarget.Manage(it) },
@@ -628,6 +658,7 @@ fun BookshelfScreen(
                             ),
                             showUpdateDot = item.hasUpdate,
                             selected = itemKey in selectedKeys,
+                            selectionMode = selectionMode,
                             onClick = {
                                 if (selectionMode) toggleSelected(item) else onOpenDetail(type, item.pathWord)
                             },
@@ -669,6 +700,7 @@ fun BookshelfScreen(
                                 ),
                                 showUpdateDot = item.hasUpdate,
                                 selected = itemKey in selectedKeys,
+                                selectionMode = selectionMode,
                                 onClick = {
                                     if (selectionMode) toggleSelected(item) else onOpenDetail(type, item.pathWord)
                                 },
@@ -687,22 +719,23 @@ fun BookshelfScreen(
         ModalBottomSheet(
             onDismissRequest = { showSortSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = if (einkMode) Color.White else MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
                 Text("排序方式", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("顺序", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                    FilterChip(
+                    PillFilterChip(
                         selected = filter.ascending,
                         onClick = { viewModel.setAscending(true) },
-                        label = { Text("正序") },
+                        label = "正序",
                     )
                     Spacer(Modifier.width(8.dp))
-                    FilterChip(
+                    PillFilterChip(
                         selected = !filter.ascending,
                         onClick = { viewModel.setAscending(false) },
-                        label = { Text("逆序") },
+                        label = "逆序",
                     )
                 }
                 Spacer(Modifier.height(4.dp))
@@ -763,6 +796,7 @@ fun BookshelfScreen(
         ModalBottomSheet(
             onDismissRequest = { moveTarget = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = if (einkMode) Color.White else MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
                 Text(
@@ -808,6 +842,7 @@ fun BookshelfScreen(
         ModalBottomSheet(
             onDismissRequest = { showBatchMoveSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = if (einkMode) Color.White else MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
                 Text(
@@ -933,6 +968,7 @@ private fun FolderBar(
     folders: List<BookshelfFolderEntity>,
     selectedFolderId: String?,
     totalCount: Int,
+    eink: Boolean,
     onSelect: (String?) -> Unit,
     onCreate: () -> Unit,
     onManage: (BookshelfFolderEntity) -> Unit,
@@ -943,26 +979,42 @@ private fun FolderBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         item(key = "folder_all") {
-            FilterChip(
+            ShelfFilterChip(
                 selected = selectedFolderId == null,
                 onClick = { onSelect(null) },
-                label = { Text("全部 $totalCount") },
+                label = "全部 $totalCount",
+                eink = eink,
             )
         }
         item(key = "folder_root") {
-            FilterChip(
+            ShelfFilterChip(
                 selected = selectedFolderId == "",
                 onClick = { onSelect("") },
-                label = { Text("未分组") },
+                label = "未分组",
+                eink = eink,
             )
         }
         items(folders, key = { it.id }) { folder ->
+            val selected = selectedFolderId == folder.id
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = if (selectedFolderId == folder.id) {
-                    MaterialTheme.colorScheme.secondaryContainer
+                color = if (eink) {
+                    if (selected) Color.Black else Color.White
                 } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
+                    if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                contentColor = if (eink) {
+                    if (selected) Color.White else Color.Black
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                border = if (eink) {
+                    BorderStroke(
+                        if (selected) 2.dp else 1.dp,
+                        if (selected) Color.Black else Color(0xFF555555),
+                    )
+                } else {
+                    null
                 },
                 modifier = Modifier.combinedClickable(
                     onClick = { onSelect(folder.id) },
@@ -977,12 +1029,17 @@ private fun FolderBar(
                         Icons.Rounded.Folder,
                         contentDescription = null,
                         modifier = Modifier.size(14.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (eink) {
+                            if (selected) Color.White else Color.Black
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
                         text = folder.name,
                         style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (eink && selected) FontWeight.Bold else FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -990,10 +1047,53 @@ private fun FolderBar(
             }
         }
         item(key = "folder_add") {
-            IconButton(onClick = onCreate, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Rounded.Add, contentDescription = "新建文件夹")
-            }
+            // 非文件夹按钮统一跑道形：新建文件夹用带「新建」文字的胶囊按钮
+            PillButton(
+                text = "新建",
+                icon = Icons.Rounded.Add,
+                compact = true,
+                onClick = onCreate,
+            )
         }
+    }
+}
+
+/** 书架筛选/排序通用芯片：墨水屏下选中黑底白字、未选中白底黑框，灰阶下也一眼可辨。 */
+@Composable
+private fun ShelfFilterChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: String,
+    eink: Boolean,
+) {
+    if (eink) {
+        FilterChip(
+            selected = selected,
+            onClick = onClick,
+            label = {
+                Text(
+                    label,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    maxLines = 1,
+                )
+            },
+            colors = FilterChipDefaults.filterChipColors(
+                containerColor = Color.White,
+                labelColor = Color.Black,
+                selectedContainerColor = Color.Black,
+                selectedLabelColor = Color.White,
+            ),
+            border = BorderStroke(
+                if (selected) 2.dp else 1.dp,
+                if (selected) Color.Black else Color(0xFF555555),
+            ),
+        )
+    } else {
+        FilterChip(
+            selected = selected,
+            onClick = onClick,
+            label = { Text(label) },
+        )
     }
 }
 

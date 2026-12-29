@@ -115,4 +115,18 @@ class DownloadListQueryTest {
         val chaptersDesc = DownloadListQuery.filterAndSort(data, "", null, DownloadSort.CHAPTERS, ascending = false)
         assertEquals(listOf(2, 2, 1), chaptersDesc.map { it.tasks.size })
     }
+
+    @Test
+    fun nameSortHandlesPolyphonicPhrasesAndTraditionalTitles() {
+        val titles = listOf("轉生", "重生", "長生", "系統", "香蕉", "魔法", "魅魔", "測試", "阿狸")
+        val groups = titles.mapIndexed { i, t ->
+            group(t, ContentType.MANGA, listOf("第01话"), 100, 2_000L + i)
+        }
+        val sorted = DownloadListQuery.filterAndSort(groups, "", null, DownloadSort.NAME, ascending = true)
+            .map { it.title }
+        assertEquals(
+            listOf("阿狸", "測試", "長生", "重生", "魅魔", "魔法", "系統", "香蕉", "轉生"),
+            sorted,
+        )
+    }
 }

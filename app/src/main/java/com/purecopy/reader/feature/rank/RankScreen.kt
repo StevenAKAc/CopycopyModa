@@ -39,6 +39,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.purecopy.reader.core.ui.components.ContentTypeSegmentedBar
+import com.purecopy.reader.core.ui.components.PillFilterChip
 import com.purecopy.reader.core.ui.components.EmptyStateView
 import com.purecopy.reader.core.ui.components.ErrorRetryView
 import com.purecopy.reader.core.ui.components.LoadingBox
@@ -237,10 +238,10 @@ fun RankScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         RankDateType.entries.forEach { dt ->
-                            FilterChip(
+                            PillFilterChip(
                                 selected = state.dateType == dt,
                                 onClick = { viewModel.selectDate(dt) },
-                                label = { Text(dt.label) },
+                                label = dt.label,
                             )
                         }
                         if (state.contentType == ContentType.MANGA) {
@@ -267,10 +268,10 @@ fun RankScreen(
                 }
                 if (state.contentType == ContentType.MANGA) {
                     items(AudienceType.entries) { aud ->
-                        FilterChip(
+                        PillFilterChip(
                             selected = state.audienceType == aud,
                             onClick = { viewModel.selectAudience(aud) },
-                            label = { Text(aud.label) },
+                            label = aud.label,
                         )
                     }
                 }

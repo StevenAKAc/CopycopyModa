@@ -67,4 +67,21 @@ class BookshelfOrderingTest {
             BookshelfOrdering.sort(list, BookshelfSort.TITLE, ascending = true).map { it.title },
         )
     }
+
+    @Test
+    fun titleSortUsesPinyinPhraseReadingsForPolyphonicWords() {
+        val list = listOf(
+            book("重生之我是勇者", 1),
+            book("长生修仙路", 2),
+            book("魔法少女", 3),
+            book("魅魔小姐", 4),
+            book("系统管理员", 5),
+            book("香蕉味恋爱", 6),
+            book("阿狸冒险", 7),
+        )
+        assertEquals(
+            listOf("阿狸冒险", "长生修仙路", "重生之我是勇者", "魅魔小姐", "魔法少女", "系统管理员", "香蕉味恋爱"),
+            BookshelfOrdering.sort(list, BookshelfSort.TITLE, ascending = true).map { it.title },
+        )
+    }
 }
