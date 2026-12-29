@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -50,6 +52,7 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -62,6 +65,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -572,7 +576,8 @@ fun DetailScreen(
     // 墨水屏：章节不滚动，按「可用区域能放下多少就放多少」整页翻。
     // 页大小由下面的 BoxWithConstraints 实测剩余高度后回填，这里先给个占位值。
     val eink = LocalEinkMode.current
-    var chapterPage by remember(displayedChapters) { mutableIntStateOf(0) }
+    // 从阅读器返回详情时保留上次翻到的章节页，不再被重置回第 1 页
+    var chapterPage by rememberSaveable(displayedChapters) { mutableStateOf(0) }
     var einkPageSize by remember { mutableIntStateOf(12) }
     var headerHeightPx by remember { mutableFloatStateOf(0f) }
     // 章节按钮的实测高度：字号/系统字体缩放会让它比估算值高，按实测算行数才不会裁掉最后一行
@@ -616,26 +621,74 @@ fun DetailScreen(
             )
         },
         bottomBar = {
-            if (eink && state.detail != null && !state.downloadMode) {
-                com.purecopy.reader.core.ui.EinkPagerBar(
-                    page = safeChapterPage,
-                    pageCount = einkPageCount,
-                    onPageChange = { chapterPage = it },
-                )
-            }
-            if (state.downloadMode && state.selectedForDownload.isNotEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                ) {
-                    Button(
-                        onClick = viewModel::startBatchDownload,
-                        modifier = Modifier.fillMaxWidth(),
+            // 底栏高度全程固定：墨水屏章节页大小按「底部栏以外的可见区域」计算，
+            // 勾选章节时按钮只改变自身可用状态/文字，不再增减底栏高度，从而不会让章节网格重排或被遮挡。
+            if (state.detail != null) {
+                if (eink) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding(),
                     ) {
-                        Icon(Icons.Rounded.Download, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("下载所选 ${state.selectedForDownload.size} 个章节")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(56.dp)
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (state.downloadMode) {
+                                Button(
+                                    onClick = viewModel::startBatchDownload,
+                                    enabled = state.selectedForDownload.isNotEmpty(),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(40.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = if (state.selectedForDownload.isEmpty()) "下载所选"
+                                        else "下载(${state.selectedForDownload.size})",
+                                        maxLines = 1,
+                                    )
+                                }
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                com.purecopy.reader.core.ui.EinkPagerBar(
+                                    page = safeChapterPage,
+                                    pageCount = einkPageCount,
+                                    onPageChange = { chapterPage = it },
+                                )
+                            }
+                        }
+                    }
+                } else if (state.downloadMode) {
+                    // 普通版：进入批量选择即固定占位，勾选/取消勾选不改变底栏高度，避免列表在勾选时抖动；
+                    // 底栏在 Scaffold 中占位，内容区通过 innerPadding 自动避开，不会被按钮遮挡。
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding(),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Button(
+                                onClick = viewModel::startBatchDownload,
+                                enabled = state.selectedForDownload.isNotEmpty(),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (state.selectedForDownload.isEmpty()) "请选择要下载的章节"
+                                    else "下载所选 ${state.selectedForDownload.size} 个章节",
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -786,6 +839,11 @@ fun DetailScreen(
                                 headerHeightPx = it.size.height.toFloat()
                             },
                         ) {
+                            val resumeId = ResumeTarget.resolve(
+                                ready = state.resumeReady,
+                                resumeChapterId = state.lastReadChapterId,
+                                chapters = state.chapters,
+                            )
                             Row(modifier = Modifier.fillMaxWidth()) {
                                 AsyncImage(
                                     model = detail.cover,
@@ -794,19 +852,19 @@ fun DetailScreen(
                                     // 墨水屏：封面转灰度
                                     colorFilter = if (eink) com.purecopy.reader.core.ui.EinkGrayscale else null,
                                     modifier = Modifier
-                                        .width(116.dp)
+                                        .width(if (eink) 92.dp else 116.dp)
                                         .aspectRatio(0.72f)
                                         .clip(RoundedCornerShape(12.dp)),
                                 )
-                                Spacer(Modifier.width(14.dp))
+                                Spacer(Modifier.width(if (eink) 10.dp else 14.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = detail.title,
                                         // 墨水屏：字号整体放大一档，远看也清楚
-                                        style = if (eink) MaterialTheme.typography.headlineSmall
+                                        style = if (eink) MaterialTheme.typography.titleLarge
                                         else MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
-                                        maxLines = 3,
+                                        maxLines = if (eink) 2 else 3,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.pointerInput(detail.title) {
                                             detectTapGestures(
@@ -822,7 +880,7 @@ fun DetailScreen(
                                         // 整块作者区可点：单作者直接搜，多作者弹选择框
                                         Text(
                                             text = "作者：${detail.authors.joinToString(" / ") { it.name }}",
-                                            style = if (eink) MaterialTheme.typography.bodyLarge
+                                            style = if (eink) MaterialTheme.typography.bodyMedium
                                             else MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.clickable {
@@ -843,7 +901,7 @@ fun DetailScreen(
                                         Spacer(Modifier.height(4.dp))
                                         Text(
                                             text = meta,
-                                            style = if (eink) MaterialTheme.typography.bodyLarge
+                                            style = if (eink) MaterialTheme.typography.bodyMedium
                                             else MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.primary,
                                         )
@@ -852,75 +910,59 @@ fun DetailScreen(
                                     // 否则这一行会时有时无（用户反馈的「最近更新日期偶尔失效」）
                                     val updatedLabel = LatestUpdate.label(detail.updatedAt, state.chapters)
                                     if (updatedLabel.isNotBlank()) {
-                                        Spacer(Modifier.height(4.dp))
+                                        Spacer(Modifier.height(3.dp))
                                         Text(
                                             text = "最近更新：$updatedLabel",
-                                            style = if (eink) MaterialTheme.typography.bodyMedium
+                                            style = if (eink) MaterialTheme.typography.bodySmall
                                             else MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    // 墨水屏屏幕紧凑：操作按钮直接并进封面右侧信息列，不再向下多占一整行
+                                    if (eink) {
+                                        Spacer(Modifier.height(6.dp))
+                                        DetailActionButtons(
+                                            eink = true,
+                                            isCollected = state.isCollected,
+                                            onToggleCollect = viewModel::toggleCollect,
+                                            resumeId = resumeId,
+                                            resumeReady = state.resumeReady,
+                                            lastReadChapterName = state.lastReadChapterName,
+                                            onResume = {
+                                                if (enterReaderArmed() && resumeId != null) {
+                                                    onOpenReader(detail.contentType, detail.pathWord, resumeId, detail.title, detail.cover)
+                                                }
+                                            },
                                         )
                                     }
                                 }
                             }
 
-                            Spacer(Modifier.height(14.dp))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                FilledTonalButton(
-                                    onClick = viewModel::toggleCollect,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Icon(
-                                        imageVector = if (state.isCollected) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (state.isCollected) "已在书架" else "加入书架")
-                                }
-
-                                val resumeId = ResumeTarget.resolve(
-                                    ready = state.resumeReady,
-                                    resumeChapterId = state.lastReadChapterId,
-                                    chapters = state.chapters,
-                                )
-                                Button(
-                                    onClick = {
-                                        // contentArmed 之前是「盲点」窗口，宁可吞掉一次点击
+                            if (!eink) {
+                                Spacer(Modifier.height(14.dp))
+                                DetailActionButtons(
+                                    eink = false,
+                                    isCollected = state.isCollected,
+                                    onToggleCollect = viewModel::toggleCollect,
+                                    resumeId = resumeId,
+                                    resumeReady = state.resumeReady,
+                                    lastReadChapterName = state.lastReadChapterName,
+                                    onResume = {
                                         if (enterReaderArmed() && resumeId != null) {
                                             onOpenReader(detail.contentType, detail.pathWord, resumeId, detail.title, detail.cover)
                                         }
                                     },
-                                    enabled = resumeId != null,
-                                    modifier = Modifier.weight(1.3f),
-                                ) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        text = when {
-                                            // 进度还没从本地库读回来：按钮先禁用，避免误点成「从头开始」
-                                            !state.resumeReady -> "读取进度…"
-                                            state.lastReadChapterName != null -> "续读 ${state.lastReadChapterName}"
-                                            else -> "开始阅读"
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                                )
                             }
 
                             if (detail.brief.isNotBlank()) {
-                                Spacer(Modifier.height(12.dp))
+                                Spacer(Modifier.height(if (eink) 8.dp else 12.dp))
                                 Row(verticalAlignment = Alignment.Top) {
                                     // 简介放进 SelectionContainer：长按可拖选片段复制
                                     SelectionContainer(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = detail.brief,
-                                            style = if (eink) MaterialTheme.typography.bodyLarge
-                                            else MaterialTheme.typography.bodyMedium,
+                                            style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = if (briefExpanded) Int.MAX_VALUE else if (eink) 2 else 3,
                                             overflow = TextOverflow.Ellipsis,
@@ -950,41 +992,72 @@ fun DetailScreen(
                                 )
                             }
 
-                            if (detail.themes.isNotEmpty() && !eink) {
-                                Spacer(Modifier.height(10.dp))
+                            if (detail.themes.isNotEmpty()) {
+                                Spacer(Modifier.height(if (eink) 8.dp else 10.dp))
                                 FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(if (eink) 4.dp else 6.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     // Issue #9: tapping a tag jumps straight into a
                                     // tag-filtered result list for the same content type.
-                                    detail.themes.take(14).forEach { tag ->
-                                        AssistChip(
-                                            onClick = {
-                                                if (tag.pathWord.isNotBlank()) {
-                                                    onOpenTag(detail.contentType, tag.pathWord, tag.name)
+                                    val shownTags = if (eink) detail.themes.take(18) else detail.themes.take(14)
+                                    shownTags.forEach { tag ->
+                                        val tagClick = {
+                                            if (tag.pathWord.isNotBlank()) {
+                                                onOpenTag(detail.contentType, tag.pathWord, tag.name)
+                                            }
+                                        }
+                                        if (eink) {
+                                            // 墨水屏紧凑标签：小内边距 + 单行，节省纵向空间给章节网格
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.surface,
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                                modifier = Modifier.clickable(onClick = tagClick),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Tag,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(12.dp),
+                                                    )
+                                                    Spacer(Modifier.width(3.dp))
+                                                    Text(
+                                                        text = tag.name,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        maxLines = 1,
+                                                    )
                                                 }
-                                            },
-                                            label = { Text(tag.name) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Tag,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(14.dp),
-                                                )
-                                            },
-                                        )
+                                            }
+                                        } else {
+                                            AssistChip(
+                                                onClick = tagClick,
+                                                label = { Text(tag.name) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Tag,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                },
+                                            )
+                                        }
                                     }
                                 }
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = "点击标签可按该标签搜索同类作品",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                if (!eink) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = "点击标签可按该标签搜索同类作品",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
 
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(if (eink) 8.dp else 12.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1008,17 +1081,32 @@ fun DetailScreen(
                             }
 
                             if (detail.groups.size > 1) {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(detail.groups, key = { it.pathWord }) { g ->
-                                        FilterChip(
-                                            selected = state.selectedGroup == g.pathWord,
-                                            onClick = { viewModel.selectGroup(g.pathWord) },
-                                            label = { Text(g.name) },
-                                        )
+                                if (eink) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        detail.groups.forEach { g ->
+                                            FilterChip(
+                                                selected = state.selectedGroup == g.pathWord,
+                                                onClick = { viewModel.selectGroup(g.pathWord) },
+                                                label = { Text(g.name) },
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(detail.groups, key = { it.pathWord }) { g ->
+                                            FilterChip(
+                                                selected = state.selectedGroup == g.pathWord,
+                                                onClick = { viewModel.selectGroup(g.pathWord) },
+                                                label = { Text(g.name) },
+                                            )
+                                        }
                                     }
                                 }
                             }
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(if (eink) 4.dp else 6.dp))
                         }
                     }
 
@@ -1122,6 +1210,57 @@ fun DetailScreen(
                 TextButton(onClick = { showAuthorPicker = false }) { Text("取消") }
             },
         )
+        }
+    }
+}
+
+
+@Composable
+private fun DetailActionButtons(
+    eink: Boolean,
+    isCollected: Boolean,
+    onToggleCollect: () -> Unit,
+    resumeId: String?,
+    resumeReady: Boolean,
+    lastReadChapterName: String?,
+    onResume: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(if (eink) 8.dp else 10.dp),
+    ) {
+        FilledTonalButton(
+            onClick = onToggleCollect,
+            contentPadding = if (eink) PaddingValues(horizontal = 8.dp, vertical = 4.dp) else ButtonDefaults.ContentPadding,
+            modifier = Modifier.weight(1f),
+        ) {
+            Icon(
+                imageVector = if (isCollected) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                contentDescription = null,
+                modifier = Modifier.size(if (eink) 16.dp else 18.dp),
+            )
+            Spacer(Modifier.width(if (eink) 4.dp else 6.dp))
+            Text(if (isCollected) "已在书架" else "加入书架", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Button(
+            onClick = onResume,
+            enabled = resumeId != null,
+            contentPadding = if (eink) PaddingValues(horizontal = 8.dp, vertical = 4.dp) else ButtonDefaults.ContentPadding,
+            modifier = Modifier.weight(1.3f),
+        ) {
+            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(if (eink) 16.dp else 18.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = when {
+                    // 进度还没从本地库读回来：按钮先禁用，避免误点成「从头开始」
+                    !resumeReady -> "读取进度…"
+                    lastReadChapterName != null -> "续读 $lastReadChapterName"
+                    else -> "开始阅读"
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

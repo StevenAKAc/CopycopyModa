@@ -30,7 +30,7 @@ val einkBuild = (project.findProperty("eink") as String?)?.toBoolean() == true
 // 包名与签名密钥保持不变时，同一 versionCode / 更高 versionCode 均可直接覆盖安装（不降级即可）。
 val appVersionMajor = 1
 val appVersionMinor = 6
-val appVersionPatch = 7
+val appVersionPatch = 8
 val appVersionName = "$appVersionMajor.$appVersionMinor.$appVersionPatch"
 val appVersionCode = appVersionMajor * 100_000 + appVersionMinor * 100 + appVersionPatch
 

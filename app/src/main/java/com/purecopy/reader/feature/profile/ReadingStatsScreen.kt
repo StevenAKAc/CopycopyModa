@@ -26,6 +26,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -56,6 +57,10 @@ import com.purecopy.reader.core.database.TypeStatRow
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.text.ChineseConverter
 import com.purecopy.reader.core.time.TimeFormat
+import com.purecopy.reader.core.ui.EinkModule
+import com.purecopy.reader.core.ui.EinkModulePager
+import com.purecopy.reader.core.ui.EinkPagerBar
+import com.purecopy.reader.core.ui.LocalEinkMode
 import com.purecopy.reader.core.ui.components.EmptyStateView
 import com.purecopy.reader.data.repository.LibraryRepository
 import com.purecopy.reader.domain.model.ContentType
@@ -198,6 +203,7 @@ fun ReadingStatsScreen(
     val currentYear by viewModel.currentYear.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
     val snackbar = com.purecopy.reader.core.ui.LocalAppSnackbar.current
+    val eink = LocalEinkMode.current
     val exportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/csv"),
     ) { uri ->
@@ -230,23 +236,29 @@ fun ReadingStatsScreen(
         },
     ) { innerPadding ->
         if (state.totalMillis <= 0L) {
-            Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                EmptyStateView(
-                    title = "还没有阅读数据",
-                    subtitle = "单次阅读超过 10 秒才会开始累计，读上几话再回来看看",
-                )
+            if (eink) {
+                Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                        EmptyStateView(
+                            title = "还没有阅读数据",
+                            subtitle = "单次阅读超过 10 秒才会开始累计，读上几话再回来看看",
+                        )
+                    }
+                    EinkPagerBar(page = 0, pageCount = 1, onPageChange = {})
+                }
+            } else {
+                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    EmptyStateView(
+                        title = "还没有阅读数据",
+                        subtitle = "单次阅读超过 10 秒才会开始累计，读上几话再回来看看",
+                    )
+                }
             }
             return@Scaffold
         }
 
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            item(key = "year") {
+        val modules: List<EinkModule> = buildList {
+            add(EinkModule("year") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     years.forEach { year ->
                         FilterChip(
@@ -256,22 +268,57 @@ fun ReadingStatsScreen(
                         )
                     }
                 }
+            })
+            add(EinkModule("summary") { SummaryCard(state) })
+            add(EinkModule("split") { TypeSplitCard(state) })
+            add(EinkModule("heatmap") { HeatmapCard(state) })
+            // 标题与第一部作品绑成一个模块：不会出现标题孤零零留在上一页、作品全跑到下一页
+            if (state.topWorks.isEmpty()) {
+                add(EinkModule("top") {
+                    Text("读得最久的作品", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                })
+            } else {
+                val first = state.topWorks.first()
+                add(EinkModule("top_first") {
+                    Column {
+                        Text("读得最久的作品", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(8.dp))
+                        TopWorkRowItem(first, showDivider = false)
+                    }
+                })
+                state.topWorks.drop(1).forEach { work ->
+                    add(EinkModule("top_${work.contentType}:${work.pathWord}") {
+                        TopWorkRowItem(work, showDivider = true)
+                    })
+                }
             }
-            item(key = "summary") { SummaryCard(state) }
-            item(key = "split") { TypeSplitCard(state) }
-            item(key = "heatmap") { HeatmapCard(state) }
-            item(key = "top") {
-                Text("读得最久的作品", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            }
-            items(state.topWorks, key = { "${it.contentType}:${it.pathWord}" }) { work ->
-                TopWorkRowItem(work)
-            }
-            item(key = "footnote") {
+            add(EinkModule("footnote") {
                 Text(
                     "统计口径：按自然年分桶（跨年不混算），单次阅读超过 10 秒才计入；数据与「阅读历史」同源，删除历史不会删除时长记录。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            })
+        }
+        if (eink) {
+            EinkModulePager(
+                modules = modules,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(16.dp),
+                spacing = 14.dp,
+                resetKey = currentYear,
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                items(modules, key = { it.key }) { module -> module.content() }
             }
         }
     }
@@ -482,15 +529,23 @@ private fun heatColor(millis: Long): Color {
 }
 
 @Composable
-private fun TopWorkRowItem(work: TopWorkRow) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+private fun TopWorkRowItem(work: TopWorkRow, showDivider: Boolean = false) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (showDivider) {
+            // 作品之间用极细的横向网格线分隔，灰阶下也能引导视线对应作品与时长
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
         AsyncImage(
             model = work.cover,
             contentDescription = work.title,
@@ -509,11 +564,12 @@ private fun TopWorkRowItem(work: TopWorkRow) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Text(
-            TimeFormat.durationCompact(work.totalMillis),
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
+            Text(
+                TimeFormat.durationCompact(work.totalMillis),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
     }
 }
 

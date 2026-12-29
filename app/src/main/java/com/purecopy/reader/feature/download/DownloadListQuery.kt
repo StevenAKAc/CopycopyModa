@@ -1,5 +1,6 @@
 package com.purecopy.reader.feature.download
 
+import com.purecopy.reader.core.text.NameOrdering
 import com.purecopy.reader.domain.model.ContentType
 
 /**
@@ -26,7 +27,14 @@ internal object DownloadListQuery {
         }
         val cmp: Comparator<DownloadWorkGroup> = when (sort) {
             DownloadSort.RECENT -> compareBy { it.latestAt }
-            DownloadSort.NAME -> compareBy { it.title.lowercase() }
+            // 名称按普通话拼音排序（不是 Unicode 码点）；同音/同名再按 key 稳定兜底
+            DownloadSort.NAME -> {
+                val name = NameOrdering.comparator()
+                Comparator { a, b ->
+                    val c = name.compare(a.title, b.title)
+                    if (c != 0) c else a.key.compareTo(b.key)
+                }
+            }
             DownloadSort.SIZE -> compareBy { it.sizeBytes }
             DownloadSort.CHAPTERS -> compareBy { it.tasks.size }
         }

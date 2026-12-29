@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -52,7 +53,10 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.purecopy.reader.core.ui.EinkModule
+import com.purecopy.reader.core.ui.EinkModulePager
 import com.purecopy.reader.core.ui.LocalAppSnackbar
+import com.purecopy.reader.core.ui.LocalEinkMode
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.datastore.AppSettings
 import com.purecopy.reader.core.datastore.ProxyMode
@@ -154,6 +158,7 @@ fun NetworkToolboxScreen(
     val uiState by viewModel.uiState.collectAsState()
     // 全局横幅（根 Scaffold 持有），切页面不中断倒计时
     val snackbar = LocalAppSnackbar.current
+    val eink = LocalEinkMode.current
 
     var apiHost by remember(settings.apiHost) { mutableStateOf(settings.apiHost) }
     var webHost by remember(settings.webHost) { mutableStateOf(settings.webHost) }
@@ -186,188 +191,208 @@ fun NetworkToolboxScreen(
             )
         },
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Text("API 与网页域名", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            OutlinedTextField(
-                value = apiHost,
-                onValueChange = { apiHost = it },
-                label = { Text("API 域名（不含 https://）") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CopyMangaDefaults.PRESET_API_HOSTS.forEach { preset ->
-                    FilterChip(
-                        selected = apiHost.trim() == preset,
-                        onClick = { apiHost = preset },
-                        label = { Text(preset) },
-                    )
-                }
-            }
-            OutlinedTextField(
-                value = webHost,
-                onValueChange = { webHost = it },
-                label = { Text("网页端 / 登录域名") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            HorizontalDivider()
-            Text("CDN 线路与协议头", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = cdnRegion == 1,
-                    onClick = { cdnRegion = 1 },
-                    label = { Text("大陆线路 (region=1)") },
-                )
-                FilterChip(
-                    selected = cdnRegion == 0,
-                    onClick = { cdnRegion = 0 },
-                    label = { Text("海外线路 (region=0)") },
-                )
-            }
-            OutlinedTextField(
-                value = appVersion,
-                onValueChange = { appVersion = it },
-                label = { Text("模拟官方 App 版本号") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = optionalAuthKey,
-                onValueChange = { optionalAuthKey = it },
-                label = { Text("可选 API 签名密钥 (X-Auth-Signature)") },
-                placeholder = { Text("留空则走标准 Header") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("启用无广告 WebView 兜底解析")
-                    Text(
-                        "当轻小说或漫画接口被限流/锁章时尝试网页提取",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(checked = webViewFallback, onCheckedChange = { webViewFallback = it })
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("智能防污染 DNS（IPv4 优先 + DoH）")
-                    Text(
-                        "直连时通过 DNSPod/阿里 DoH 解析并优先 IPv4，减少 5G 长时间转圈",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(checked = enableSmartDoh, onCheckedChange = { enableSmartDoh = it })
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("允许代理 / 自签 HTTPS 证书")
-                    Text(
-                        "仅在开代理仍报 CertPathValidatorException 时开启",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(checked = allowInsecureTls, onCheckedChange = { allowInsecureTls = it })
-            }
-
-            HorizontalDivider()
-            Text("内置代理配置", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ProxyMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = proxyMode == mode,
-                        onClick = { proxyMode = mode },
-                        label = { Text(mode.label) },
-                    )
-                }
-            }
-            if (proxyMode != ProxyMode.NONE) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        val modules: List<EinkModule> = buildList {
+            add(EinkModule("api_module") {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text("API 与网页域名", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     OutlinedTextField(
-                        value = proxyHost,
-                        onValueChange = { proxyHost = it },
-                        label = { Text("代理主机") },
+                        value = apiHost,
+                        onValueChange = { apiHost = it },
+                        label = { Text("API 域名（不含 https://）") },
                         singleLine = true,
-                        modifier = Modifier.weight(1.4f),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
-                        value = proxyPortText,
-                        onValueChange = { proxyPortText = it.filter(Char::isDigit) },
-                        label = { Text("端口") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(0.8f),
-                    )
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = {
-                        viewModel.save(
-                            apiHost = apiHost,
-                            webHost = webHost,
-                            cdnRegion = cdnRegion,
-                            appVersion = appVersion,
-                            proxyMode = proxyMode,
-                            proxyHost = proxyHost,
-                            proxyPort = proxyPortText.toIntOrNull() ?: 7890,
-                            enableWebViewFallback = webViewFallback,
-                            optionalAuthKey = optionalAuthKey,
-                            allowInsecureTls = allowInsecureTls,
-                            enableSmartDoh = enableSmartDoh,
-                        )
-                    },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("保存并生效")
-                }
-                OutlinedButton(
-                    onClick = { viewModel.runSpeedTest(apiHost) },
-                    enabled = !uiState.isTesting,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    if (uiState.isTesting) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CopyMangaDefaults.PRESET_API_HOSTS.forEach { preset ->
+                            FilterChip(
+                                selected = apiHost.trim() == preset,
+                                onClick = { apiHost = preset },
+                                label = { Text(preset) },
+                            )
+                        }
                     }
-                    Spacer(Modifier.width(6.dp))
-                    Text("一键节点测速")
                 }
+            })
+            add(EinkModule("web_module") {
+                OutlinedTextField(
+                    value = webHost,
+                    onValueChange = { webHost = it },
+                    label = { Text("网页端 / 登录域名") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            })
+            add(EinkModule("cdn_region") {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    HorizontalDivider()
+                    Text("CDN 线路与协议头", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = cdnRegion == 1,
+                            onClick = { cdnRegion = 1 },
+                            label = { Text("大陆线路 (region=1)") },
+                        )
+                        FilterChip(
+                            selected = cdnRegion == 0,
+                            onClick = { cdnRegion = 0 },
+                            label = { Text("海外线路 (region=0)") },
+                        )
+                    }
+                }
+            })
+            add(EinkModule("app_version") {
+                OutlinedTextField(
+                    value = appVersion,
+                    onValueChange = { appVersion = it },
+                    label = { Text("模拟官方 App 版本号") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            })
+            add(EinkModule("auth_key") {
+                OutlinedTextField(
+                    value = optionalAuthKey,
+                    onValueChange = { optionalAuthKey = it },
+                    label = { Text("可选 API 签名密钥 (X-Auth-Signature)") },
+                    placeholder = { Text("留空则走标准 Header") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            })
+            add(EinkModule("webview_fallback") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("启用无广告 WebView 兜底解析")
+                        Text(
+                            "当轻小说或漫画接口被限流/锁章时尝试网页提取",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = webViewFallback, onCheckedChange = { webViewFallback = it })
+                }
+            })
+            add(EinkModule("smart_doh") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("智能防污染 DNS（IPv4 优先 + DoH）")
+                        Text(
+                            "直连时通过 DNSPod/阿里 DoH 解析并优先 IPv4，减少 5G 长时间转圈",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = enableSmartDoh, onCheckedChange = { enableSmartDoh = it })
+                }
+            })
+            add(EinkModule("insecure_tls") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("允许代理 / 自签 HTTPS 证书")
+                        Text(
+                            "仅在开代理仍报 CertPathValidatorException 时开启",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = allowInsecureTls, onCheckedChange = { allowInsecureTls = it })
+                }
+            })
+            add(EinkModule("proxy_mode") {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    HorizontalDivider()
+                    Text("内置代理配置", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ProxyMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = proxyMode == mode,
+                                onClick = { proxyMode = mode },
+                                label = { Text(mode.label) },
+                            )
+                        }
+                    }
+                }
+            })
+            if (proxyMode != ProxyMode.NONE) {
+                add(EinkModule("proxy_fields") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = proxyHost,
+                            onValueChange = { proxyHost = it },
+                            label = { Text("代理主机") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1.4f),
+                        )
+                        OutlinedTextField(
+                            value = proxyPortText,
+                            onValueChange = { proxyPortText = it.filter(Char::isDigit) },
+                            label = { Text("端口") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(0.8f),
+                        )
+                    }
+                })
             }
-
+            add(EinkModule("actions") {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            viewModel.save(
+                                apiHost = apiHost,
+                                webHost = webHost,
+                                cdnRegion = cdnRegion,
+                                appVersion = appVersion,
+                                proxyMode = proxyMode,
+                                proxyHost = proxyHost,
+                                proxyPort = proxyPortText.toIntOrNull() ?: 7890,
+                                enableWebViewFallback = webViewFallback,
+                                optionalAuthKey = optionalAuthKey,
+                                allowInsecureTls = allowInsecureTls,
+                                enableSmartDoh = enableSmartDoh,
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("保存并生效")
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.runSpeedTest(apiHost) },
+                        enabled = !uiState.isTesting,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        if (uiState.isTesting) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text("一键节点测速")
+                    }
+                }
+            })
+            // 测速结果每条独立成模块：测速完成后条目数增加，分页会自动重算并追加页面
             if (uiState.testResults.isNotEmpty()) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("节点测速结果", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        uiState.testResults.forEach { res ->
+                add(EinkModule("results_title") {
+                    Text("节点测速结果", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                })
+                uiState.testResults.forEachIndexed { index, res ->
+                    add(EinkModule("result_${index}_${res.host}") {
+                        Card(modifier = Modifier.fillMaxWidth()) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
@@ -386,10 +411,33 @@ fun NetworkToolboxScreen(
                                 }
                             }
                         }
-                    }
+                    })
                 }
             }
-            Spacer(Modifier.height(24.dp))
+        }
+        if (eink) {
+            EinkModulePager(
+                modules = modules,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(16.dp),
+                spacing = 14.dp,
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                modules.forEach { module ->
+                    androidx.compose.runtime.key(module.key) { module.content() }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
         }
     }
 }

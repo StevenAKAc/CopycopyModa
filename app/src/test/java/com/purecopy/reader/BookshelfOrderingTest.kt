@@ -51,4 +51,20 @@ class BookshelfOrderingTest {
             BookshelfOrdering.sort(books, BookshelfSort.TITLE, ascending = false).map { it.title },
         )
     }
+
+    @Test
+    fun titleSortUsesChinesePinyinOrder() {
+        val list = listOf(
+            book("香蕉", 1),
+            book("苹果", 2),
+            book("阿狸", 3),
+            book("中国", 4),
+            book("白色", 5),
+            book("测试", 6),
+        )
+        assertEquals(
+            listOf("阿狸", "白色", "测试", "苹果", "香蕉", "中国"),
+            BookshelfOrdering.sort(list, BookshelfSort.TITLE, ascending = true).map { it.title },
+        )
+    }
 }

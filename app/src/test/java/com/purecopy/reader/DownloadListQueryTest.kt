@@ -90,4 +90,29 @@ class DownloadListQueryTest {
             DownloadListQuery.filterAndSort(data, "", null, DownloadSort.CHAPTERS).map { it.title },
         )
     }
+
+    @Test
+    fun nameSortUsesChinesePinyinOrderNotUnicodeCodepoint() {
+        val titles = listOf("香蕉", "苹果", "阿狸", "中国", "白色", "测试")
+        val groups = titles.mapIndexed { i, t ->
+            group(t, ContentType.MANGA, listOf("第01话"), 100, 1_000L + i)
+        }
+        val asc = DownloadListQuery.filterAndSort(groups, "", null, DownloadSort.NAME, ascending = true)
+            .map { it.title }
+        // 拼音首字母/拼写顺序：a(阿) < bai(白) < ce(测) < ping(苹) < xiang(香) < zhong(中)
+        assertEquals(listOf("阿狸", "白色", "测试", "苹果", "香蕉", "中国"), asc)
+        val desc = DownloadListQuery.filterAndSort(groups, "", null, DownloadSort.NAME, ascending = false)
+            .map { it.title }
+        assertEquals(asc.reversed(), desc)
+    }
+
+    @Test
+    fun otherSortModesRemainByTimeSizeAndChapterCount() {
+        val recent = DownloadListQuery.filterAndSort(data, "", null, DownloadSort.RECENT, ascending = false)
+        assertEquals(listOf(300L, 200L, 100L), recent.map { it.latestAt })
+        val sizeAsc = DownloadListQuery.filterAndSort(data, "", null, DownloadSort.SIZE, ascending = true)
+        assertEquals(listOf(300L, 500L, 900L), sizeAsc.map { it.sizeBytes })
+        val chaptersDesc = DownloadListQuery.filterAndSort(data, "", null, DownloadSort.CHAPTERS, ascending = false)
+        assertEquals(listOf(2, 2, 1), chaptersDesc.map { it.tasks.size })
+    }
 }

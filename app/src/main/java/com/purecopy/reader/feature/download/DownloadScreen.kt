@@ -7,6 +7,8 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -73,7 +77,11 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.purecopy.reader.core.database.DownloadTaskEntity
+import com.purecopy.reader.core.ui.EinkModule
+import com.purecopy.reader.core.ui.EinkModulePager
+import com.purecopy.reader.core.ui.EinkPagerBar
 import com.purecopy.reader.core.ui.LocalAppSnackbar
+import com.purecopy.reader.core.ui.LocalEinkMode
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.text.ChineseConverter
 import com.purecopy.reader.core.ui.components.EmptyStateView
@@ -498,7 +506,7 @@ class DownloadViewModel @Inject constructor(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun DownloadScreen(
     onBack: () -> Unit,
@@ -522,6 +530,7 @@ fun DownloadScreen(
 
     // 全局横幅（根 Scaffold 持有），切页面不中断倒计时
     val snackbarHostState = LocalAppSnackbar.current
+    val eink = LocalEinkMode.current
     var expandedKeys by remember { mutableStateOf(setOf<String>()) }
     // 有任务还在排队/下载中的作品默认展开：否则列表里只看得到一个折叠标题，
     // 很容易被当成「任务没进列表」（用户反馈的首次下载看不到）。
@@ -780,91 +789,240 @@ fun DownloadScreen(
                 }
             }
 
-            if (groups.isEmpty() && !hasLoaded) {
-                // 第一次数据还没回来，先给加载态，别闪一下「暂无任务」
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+            if (eink) {
+                val hasVisible = groups.isNotEmpty() && visibleGroups.isNotEmpty()
+                if (!hasVisible) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when {
+                            groups.isEmpty() && !hasLoaded -> CircularProgressIndicator()
+                            groups.isEmpty() -> EmptyStateView(
+                                title = "暂无离线下载任务",
+                                subtitle = "在任意漫画或轻小说详情页点击右上角下载按钮即可批量缓存",
+                            )
+                            else -> EmptyStateView(
+                                title = "没有匹配的已下载内容",
+                                subtitle = if (query.isBlank()) "换个类型筛选试试" else "试试其它关键词",
+                            )
+                        }
+                    }
+                    EinkPagerBar(page = 0, pageCount = 1, onPageChange = {})
+                } else {
+                    val sectionHeaders = HashMap<String, @Composable () -> Unit>()
+                    val modules: List<EinkModule> = buildList {
+                        visibleGroups.forEach { group ->
+                            val expanded = group.key in expandedKeys
+                            val toggleGroup = {
+                                expandedKeys = if (group.key in expandedKeys) {
+                                    expandedKeys - group.key
+                                } else {
+                                    expandedKeys + group.key
+                                }
+                            }
+                            val toggleGroupSelection = {
+                                val ids = group.tasks.map { it.taskId }.toSet()
+                                selectedIds = if (ids.isNotEmpty() && ids.all { it in selectedIds }) {
+                                    selectedIds - ids
+                                } else {
+                                    selectedIds + ids
+                                }
+                            }
+                            val header: @Composable () -> Unit = {
+                                DownloadGroupHeader(
+                                    group = group,
+                                    expanded = expanded,
+                                    selectionMode = selectionMode,
+                                    selectedIds = selectedIds,
+                                    onToggle = toggleGroup,
+                                    onToggleGroup = toggleGroupSelection,
+                                    onExport = { exportTarget = group },
+                                    onDeleteGroup = { groupPendingDelete = group },
+                                    eink = true,
+                                    shape = RoundedCornerShape(10.dp),
+                                    showBorder = true,
+                                )
+                            }
+                            val taskCard: @Composable (DownloadTaskEntity) -> Unit = { task ->
+                                EinkDownloadTaskModule(
+                                    contentType = group.contentType,
+                                    task = task,
+                                    selectionMode = selectionMode,
+                                    selected = task.taskId in selectedIds,
+                                    onToggleSelect = {
+                                        selectedIds = if (task.taskId in selectedIds) {
+                                            selectedIds - task.taskId
+                                        } else {
+                                            selectedIds + task.taskId
+                                        }
+                                    },
+                                    onRetry = { viewModel.retry(task) },
+                                    onDelete = { viewModel.delete(task) },
+                                    onOpenReader = {
+                                        onOpenReader(group.contentType, task.pathWord, task.chapterId, group.title, task.cover)
+                                    },
+                                )
+                            }
+                            if (expanded) {
+                                sectionHeaders[group.key] = header
+                                val firstTask = group.tasks.firstOrNull()
+                                if (firstTask == null) {
+                                    add(EinkModule("dl_group_${group.key}") { header() })
+                                } else {
+                                    // 展开后的首页保留当前排序：作品抽屉 + 首章节作为一个整体接在前一个作品后面，
+                                    // 不把本作品强行顶到页首、也不顶掉排在前面的作品；放不下时两者一起挪到下一页。
+                                    // 后续章节带 sectionKey：翻到后续页时页顶才重复渲染作品抽屉（可随时折叠）。
+                                    add(EinkModule("dl_group_${group.key}") {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            header()
+                                            taskCard(firstTask)
+                                        }
+                                    })
+                                    group.tasks.drop(1).forEach { task ->
+                                        add(EinkModule("dl_task_${task.taskId}", sectionKey = group.key) {
+                                            taskCard(task)
+                                        })
+                                    }
+                                }
+                            } else {
+                                add(EinkModule("dl_group_${group.key}") { header() })
+                            }
+                        }
+                    }
+                    if (totalFailed > 0) {
+                        DownloadFailedBanner(
+                            totalFailed = totalFailed,
+                            busy = busy,
+                            onRetry = viewModel::retryAllFailed,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    EinkModulePager(
+                        modules = modules,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentPadding = PaddingValues(16.dp),
+                        spacing = 8.dp,
+                        minSpacing = 4.dp,
+                        sectionHeaders = sectionHeaders,
+                        resetKey = Pair(query, typeFilter),
+                    )
                 }
-            } else if (groups.isEmpty()) {
-                EmptyStateView(
-                    title = "暂无离线下载任务",
-                    subtitle = "在任意漫画或轻小说详情页点击右上角下载按钮即可批量缓存",
-                )
-            } else if (visibleGroups.isEmpty()) {
-                EmptyStateView(
-                    title = "没有匹配的已下载内容",
-                    subtitle = if (query.isBlank()) "换个类型筛选试试" else "试试其它关键词",
-                )
             } else {
-                LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                if (totalFailed > 0) {
-                    item(key = "failed_banner") {
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    Icons.Rounded.ErrorOutline,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.size(18.dp),
+                if (groups.isEmpty() && !hasLoaded) {
+                    // 第一次数据还没回来，先给加载态，别闪一下「暂无任务」
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                } else if (groups.isEmpty()) {
+                    EmptyStateView(
+                        title = "暂无离线下载任务",
+                        subtitle = "在任意漫画或轻小说详情页点击右上角下载按钮即可批量缓存",
+                    )
+                } else if (visibleGroups.isEmpty()) {
+                    EmptyStateView(
+                        title = "没有匹配的已下载内容",
+                        subtitle = if (query.isBlank()) "换个类型筛选试试" else "试试其它关键词",
+                    )
+                } else {
+                    val groupBg = MaterialTheme.colorScheme.surfaceContainerLow
+                    LazyColumn(
+                        contentPadding = PaddingValues(16.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        if (totalFailed > 0) {
+                            item(key = "failed_banner") {
+                                DownloadFailedBanner(totalFailed = totalFailed, busy = busy, onRetry = viewModel::retryAllFailed)
+                            }
+                            item(key = "failed_gap") { Spacer(Modifier.height(10.dp)) }
+                        }
+
+                        visibleGroups.forEachIndexed { groupIndex, group ->
+                            if (groupIndex > 0) {
+                                item(key = "group_gap_${group.key}") { Spacer(Modifier.height(10.dp)) }
+                            }
+                            val expanded = group.key in expandedKeys
+                            // 作品抽屉吸顶：展开的章节上下滑动时，作品标题始终留在顶部，随手就能折叠
+                            stickyHeader(key = "group_header_${group.key}") {
+                                DownloadGroupHeader(
+                                    group = group,
+                                    expanded = expanded,
+                                    selectionMode = selectionMode,
+                                    selectedIds = selectedIds,
+                                    onToggle = {
+                                        expandedKeys = if (group.key in expandedKeys) {
+                                            expandedKeys - group.key
+                                        } else {
+                                            expandedKeys + group.key
+                                        }
+                                    },
+                                    onToggleGroup = {
+                                        val ids = group.tasks.map { it.taskId }.toSet()
+                                        selectedIds = if (ids.isNotEmpty() && ids.all { it in selectedIds }) {
+                                            selectedIds - ids
+                                        } else {
+                                            selectedIds + ids
+                                        }
+                                    },
+                                    onExport = { exportTarget = group },
+                                    onDeleteGroup = { groupPendingDelete = group },
+                                    eink = false,
+                                    shape = if (expanded) {
+                                        RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+                                    } else {
+                                        RoundedCornerShape(12.dp)
+                                    },
+                                    showBorder = false,
                                 )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = "$totalFailed 个章节因网络问题中断",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(onClick = viewModel::retryAllFailed, enabled = !busy) {
-                                    Text("一键重下")
+                            }
+                            if (expanded) {
+                                group.tasks.forEachIndexed { taskIndex, task ->
+                                    val isLast = taskIndex == group.tasks.lastIndex
+                                    item(key = "task_${group.key}_${task.taskId}") {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(
+                                                    color = groupBg,
+                                                    shape = if (isLast) {
+                                                        RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
+                                                    } else {
+                                                        RectangleShape
+                                                    },
+                                                ),
+                                        ) {
+                                            HorizontalDivider(
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                            )
+                                            DownloadChapterRow(
+                                                task = task,
+                                                contentType = group.contentType,
+                                                selectionMode = selectionMode,
+                                                selected = task.taskId in selectedIds,
+                                                onToggleSelect = {
+                                                    selectedIds = if (task.taskId in selectedIds) {
+                                                        selectedIds - task.taskId
+                                                    } else {
+                                                        selectedIds + task.taskId
+                                                    }
+                                                },
+                                                onRetry = { viewModel.retry(task) },
+                                                onDelete = { viewModel.delete(task) },
+                                                onOpenReader = {
+                                                    onOpenReader(group.contentType, task.pathWord, task.chapterId, group.title, task.cover)
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                }
-
-                items(visibleGroups, key = { it.key }) { group ->
-                    val expanded = group.key in expandedKeys
-                    DownloadGroupCard(
-                        group = group,
-                        expanded = expanded,
-                        onToggle = {
-                            expandedKeys = if (expanded) expandedKeys - group.key else expandedKeys + group.key
-                        },
-                        onRetry = viewModel::retry,
-                        onDeleteTask = viewModel::delete,
-                        onDeleteGroup = { groupPendingDelete = group },
-                        onExport = { exportTarget = group },
-                        onOpenReader = onOpenReader,
-                        selectionMode = selectionMode,
-                        selectedIds = selectedIds,
-                        onToggleGroup = {
-                            val ids = group.tasks.map { it.taskId }.toSet()
-                            selectedIds = if (ids.all { it in selectedIds }) {
-                                selectedIds - ids
-                            } else {
-                                selectedIds + ids
-                            }
-                        },
-                        onToggleTask = { task ->
-                            selectedIds = if (task.taskId in selectedIds) {
-                                selectedIds - task.taskId
-                            } else {
-                                selectedIds + task.taskId
-                            }
-                        },
-                    )
-                }
                 }
             }
         }
@@ -986,107 +1144,166 @@ fun DownloadScreen(
 }
 
 @Composable
-private fun DownloadGroupCard(
-    group: DownloadWorkGroup,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    onRetry: (DownloadTaskEntity) -> Unit,
-    onDeleteTask: (DownloadTaskEntity) -> Unit,
-    onDeleteGroup: () -> Unit,
-    onExport: () -> Unit,
-    onOpenReader: (ContentType, String, String, String, String) -> Unit,
-    selectionMode: Boolean = false,
-    selectedIds: Set<String> = emptySet(),
-    onToggleGroup: () -> Unit = {},
-    onToggleTask: (DownloadTaskEntity) -> Unit = {},
+private fun DownloadFailedBanner(
+    totalFailed: Int,
+    busy: Boolean,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(12.dp)),
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = if (selectionMode) onToggleGroup else onToggle)
-                .padding(start = 10.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (selectionMode) {
-                val ids = group.tasks.map { it.taskId }
-                Checkbox(
-                    checked = ids.isNotEmpty() && ids.all { it in selectedIds },
-                    onCheckedChange = { onToggleGroup() },
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = if (expanded) "收起" else "展开",
-                    modifier = Modifier.rotate(if (expanded) 90f else 0f),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.width(4.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = group.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = buildString {
-                        append(group.contentLabel)
-                        append(" · ${group.completedCount}/${group.tasks.size} 话")
-                        if (group.sizeReady && group.sizeBytes > 0) append(" · ${formatBytes(group.sizeBytes)}")
-                        if (group.failedCount > 0) append(" · ${group.failedCount} 话失败")
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (group.failedCount > 0) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            IconButton(onClick = onExport) {
-                Icon(Icons.Rounded.FileDownload, contentDescription = "导出这部作品")
-            }
-            IconButton(onClick = onDeleteGroup) {
-                Icon(Icons.Rounded.Delete, contentDescription = "删除这部作品的离线内容")
+            Icon(
+                Icons.Rounded.ErrorOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "$totalFailed 个章节因网络问题中断",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onRetry, enabled = !busy) {
+                Text("一键重下")
             }
         }
+    }
+}
 
-        val progress = if (group.tasks.isEmpty()) 0f else group.completedCount.toFloat() / group.tasks.size
-        LinearProgressIndicator(
-            progress = { progress.coerceIn(0f, 1f) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp),
+@Composable
+private fun DownloadGroupHeader(
+    group: DownloadWorkGroup,
+    expanded: Boolean,
+    selectionMode: Boolean,
+    selectedIds: Set<String>,
+    onToggle: () -> Unit,
+    onToggleGroup: () -> Unit,
+    onExport: () -> Unit,
+    onDeleteGroup: () -> Unit,
+    eink: Boolean,
+    shape: RoundedCornerShape,
+    showBorder: Boolean,
+) {
+    Surface(
+        shape = shape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = if (showBorder) BorderStroke(1.dp, MaterialTheme.colorScheme.outline) else null,
+        tonalElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = if (selectionMode) onToggleGroup else onToggle)
+                    .padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (selectionMode) {
+                    val ids = group.tasks.map { it.taskId }
+                    Checkbox(
+                        checked = ids.isNotEmpty() && ids.all { it in selectedIds },
+                        onCheckedChange = { onToggleGroup() },
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = if (expanded) "收起" else "展开",
+                        modifier = Modifier.rotate(if (expanded) 90f else 0f),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = group.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = buildString {
+                            append(group.contentLabel)
+                            append(" · ${group.completedCount}/${group.tasks.size} 话")
+                            if (group.sizeReady && group.sizeBytes > 0) append(" · ${formatBytes(group.sizeBytes)}")
+                            if (group.failedCount > 0) append(" · ${group.failedCount} 话失败")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (group.failedCount > 0) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = onExport, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.Rounded.FileDownload,
+                        contentDescription = "导出这部作品",
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                IconButton(onClick = onDeleteGroup, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.Rounded.Delete,
+                        contentDescription = "删除这部作品的离线内容",
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            val progress = if (group.tasks.isEmpty()) 0f else group.completedCount.toFloat() / group.tasks.size
+            LinearProgressIndicator(
+                progress = { progress.coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (eink) 3.dp else 4.dp)
+                    .padding(horizontal = 10.dp),
+            )
+            Spacer(Modifier.height(if (eink) 3.dp else 4.dp))
+        }
+    }
+}
+
+@Composable
+private fun EinkDownloadTaskModule(
+    contentType: ContentType,
+    task: DownloadTaskEntity,
+    selectionMode: Boolean,
+    selected: Boolean,
+    onToggleSelect: () -> Unit,
+    onRetry: () -> Unit,
+    onDelete: () -> Unit,
+    onOpenReader: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        DownloadChapterRow(
+            task = task,
+            contentType = contentType,
+            selectionMode = selectionMode,
+            selected = selected,
+            onToggleSelect = onToggleSelect,
+            onRetry = onRetry,
+            onDelete = onDelete,
+            onOpenReader = onOpenReader,
         )
-
-        if (expanded) {
-            Spacer(Modifier.height(6.dp))
-            group.tasks.forEach { task ->
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                DownloadChapterRow(
-                    task = task,
-                    contentType = group.contentType,
-                    selectionMode = selectionMode,
-                    selected = task.taskId in selectedIds,
-                    onToggleSelect = { onToggleTask(task) },
-                    onRetry = { onRetry(task) },
-                    onDelete = { onDeleteTask(task) },
-                    onOpenReader = {
-                        onOpenReader(group.contentType, task.pathWord, task.chapterId, task.workTitle, task.cover)
-                    },
-                )
-            }
-        }
-        Spacer(Modifier.height(6.dp))
     }
 }
 
@@ -1106,56 +1323,62 @@ private fun DownloadChapterRow(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (selectionMode) Modifier.clickable(onClick = onToggleSelect) else Modifier)
-            .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            .padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (selectionMode) {
             Checkbox(checked = selected, onCheckedChange = { onToggleSelect() })
         }
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = task.chapterName,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val statusText = when (task.status) {
-                "QUEUED" -> "排队中"
-                "DOWNLOADING" -> "下载中 ${task.downloadedCount}/${task.totalCount}"
-                "COMPLETED" -> "已离线就绪"
-                "FAILED" -> "失败：${task.errorMessage.ifBlank { "网络异常" }}"
-                "PAUSED" -> "已暂停"
-                else -> task.status
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = task.chapterName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                val statusText = when (task.status) {
+                    "QUEUED" -> "排队中"
+                    "DOWNLOADING" -> "下载中 ${task.downloadedCount}/${task.totalCount}"
+                    "COMPLETED" -> "已离线就绪"
+                    "FAILED" -> "失败：${task.errorMessage.ifBlank { "网络异常" }}"
+                    "PAUSED" -> "已暂停"
+                    else -> task.status
+                }
+                // 状态横向贴在章节名右侧，不再另起一行，压缩章节行高度
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 160.dp),
+                )
             }
-            Text(
-                text = statusText,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
             if (task.status == "DOWNLOADING" && task.totalCount > 0) {
                 val p = (task.downloadedCount.toFloat() / task.totalCount).coerceIn(0f, 1f)
                 LinearProgressIndicator(
                     progress = { p },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 3.dp, end = 8.dp)
+                        .padding(top = 2.dp, end = 8.dp)
                         .height(3.dp),
                 )
             }
         }
         if (task.status == "COMPLETED") {
-            IconButton(onClick = onOpenReader) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = "离线阅读")
+            IconButton(onClick = onOpenReader, modifier = Modifier.size(38.dp)) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = "离线阅读", modifier = Modifier.size(20.dp))
             }
         } else if (failed) {
-            IconButton(onClick = onRetry) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "重试")
+            IconButton(onClick = onRetry, modifier = Modifier.size(38.dp)) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "重试", modifier = Modifier.size(20.dp))
             }
         }
-        IconButton(onClick = onDelete) {
-            Icon(Icons.Rounded.Delete, contentDescription = "删除")
+        IconButton(onClick = onDelete, modifier = Modifier.size(38.dp)) {
+            Icon(Icons.Rounded.Delete, contentDescription = "删除", modifier = Modifier.size(20.dp))
         }
     }
 }

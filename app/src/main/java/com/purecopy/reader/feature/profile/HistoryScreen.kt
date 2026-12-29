@@ -28,6 +28,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -59,7 +60,9 @@ import com.purecopy.reader.core.database.HistoryWithTime
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.text.ChineseConverter
 import com.purecopy.reader.core.time.TimeFormat
+import com.purecopy.reader.core.ui.EinkPagedList
 import com.purecopy.reader.core.ui.LocalAppSnackbar
+import com.purecopy.reader.core.ui.LocalEinkMode
 import com.purecopy.reader.core.ui.components.EmptyStateView
 import com.purecopy.reader.data.repository.LibraryRepository
 import com.purecopy.reader.domain.model.ContentType
@@ -210,6 +213,7 @@ fun HistoryScreen(
     var showClearConfirm by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
+    val eink = LocalEinkMode.current
 
     val selecting = selectedKeys.isNotEmpty()
     val selectedItems = items.filter { historyKey(it) in selectedKeys }
@@ -300,36 +304,85 @@ fun HistoryScreen(
                 }
             }
 
-            Box(modifier = Modifier.fillMaxSize()) {
-                when {
-                    totalCount == 0 -> EmptyStateView(
-                        title = "还没有阅读记录",
-                        subtitle = "打开任意作品读上几分钟，这里会自动记录进度与时长",
-                    )
-                    items.isEmpty() -> EmptyStateView(
-                        title = "没有匹配的记录",
-                        subtitle = "换个筛选条件或关键词试试",
-                    )
-                    else -> LazyColumn(contentPadding = PaddingValues(vertical = 4.dp)) {
-                        items(items, key = { historyKey(it) }) { item ->
-                            HistoryRow(
-                                item = item,
-                                convertT2S = convertT2S,
-                                selecting = selecting,
-                                checked = historyKey(item) in selectedKeys,
-                                onClick = {
-                                    if (selecting) {
-                                        viewModel.toggleSelection(historyKey(item))
-                                    } else {
-                                        val type = runCatching { ContentType.valueOf(item.contentType) }
-                                            .getOrDefault(ContentType.MANGA)
-                                        onOpenDetail(type, item.pathWord)
-                                    }
-                                },
-                                onLongClick = { viewModel.toggleSelection(historyKey(item)) },
+            if (eink) {
+                EinkPagedList(
+                    items = items,
+                    itemKey = { historyKey(it) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(vertical = 4.dp),
+                    estimateRowHeight = 76.dp,
+                    resetKey = Triple(filter, query, totalCount),
+                    emptyContent = {
+                        if (totalCount == 0) {
+                            EmptyStateView(
+                                title = "还没有阅读记录",
+                                subtitle = "打开任意作品读上几分钟，这里会自动记录进度与时长",
+                            )
+                        } else {
+                            EmptyStateView(
+                                title = "没有匹配的记录",
+                                subtitle = "换个筛选条件或关键词试试",
                             )
                         }
-                        item { Spacer(Modifier.height(24.dp)) }
+                    },
+                    itemDivider = { HistoryHairline(eink = true) },
+                ) { item ->
+                    HistoryRow(
+                        item = item,
+                        convertT2S = convertT2S,
+                        selecting = selecting,
+                        checked = historyKey(item) in selectedKeys,
+                        onClick = {
+                            if (selecting) {
+                                viewModel.toggleSelection(historyKey(item))
+                            } else {
+                                val type = runCatching { ContentType.valueOf(item.contentType) }
+                                    .getOrDefault(ContentType.MANGA)
+                                onOpenDetail(type, item.pathWord)
+                            }
+                        },
+                        onLongClick = { viewModel.toggleSelection(historyKey(item)) },
+                    )
+                }
+            } else {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when {
+                        totalCount == 0 -> EmptyStateView(
+                            title = "还没有阅读记录",
+                            subtitle = "打开任意作品读上几分钟，这里会自动记录进度与时长",
+                        )
+                        items.isEmpty() -> EmptyStateView(
+                            title = "没有匹配的记录",
+                            subtitle = "换个筛选条件或关键词试试",
+                        )
+                        else -> LazyColumn(contentPadding = PaddingValues(vertical = 4.dp)) {
+                            items.forEachIndexed { index, entry ->
+                                item(key = historyKey(entry)) {
+                                    Column {
+                                        if (index > 0) HistoryHairline(eink = false)
+                                        HistoryRow(
+                                            item = entry,
+                                            convertT2S = convertT2S,
+                                            selecting = selecting,
+                                            checked = historyKey(entry) in selectedKeys,
+                                            onClick = {
+                                                if (selecting) {
+                                                    viewModel.toggleSelection(historyKey(entry))
+                                                } else {
+                                                    val type = runCatching { ContentType.valueOf(entry.contentType) }
+                                                        .getOrDefault(ContentType.MANGA)
+                                                    onOpenDetail(type, entry.pathWord)
+                                                }
+                                            },
+                                            onLongClick = { viewModel.toggleSelection(historyKey(entry)) },
+                                        )
+                                    }
+                                }
+                            }
+                            item { Spacer(Modifier.height(24.dp)) }
+                        }
                     }
                 }
             }
@@ -380,6 +433,15 @@ fun HistoryScreen(
             },
         )
     }
+}
+
+/** 极细横向分隔线：在灰阶下也能悄悄引导视线对应作品与右侧时间信息，不抢内容。 */
+@Composable
+private fun HistoryHairline(eink: Boolean) {
+    HorizontalDivider(
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (eink) 0.42f else 0.5f),
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)

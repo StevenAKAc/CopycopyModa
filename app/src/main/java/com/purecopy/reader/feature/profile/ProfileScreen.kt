@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -74,6 +75,8 @@ import coil3.compose.AsyncImage
 import com.purecopy.reader.BuildConfig
 import com.purecopy.reader.core.cache.DetailCache
 import com.purecopy.reader.core.database.ReadingHistoryEntity
+import com.purecopy.reader.core.ui.EinkModule
+import com.purecopy.reader.core.ui.EinkModulePager
 import com.purecopy.reader.core.ui.LocalAppSnackbar
 import com.purecopy.reader.core.ui.LocalEinkMode
 import com.purecopy.reader.core.datastore.AppPreferencesRepository
@@ -269,13 +272,8 @@ fun ProfileScreen(
             )
         },
     ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
-            // Account card
-            item(key = "account") {
+        val modules: List<EinkModule> = buildList {
+            add(EinkModule("account") {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -331,10 +329,10 @@ fun ProfileScreen(
                         }
                     }
                 }
-            }
+            })
 
-            // Core tools
-            item(key = "tools") {
+            // Core tools：按单个 ListItem / 设置块拆成模块，便于墨水屏自动分页不切割
+            add(EinkModule("tool_download") {
                 ListItem(
                     headlineContent = { Text("离线下载与缓存管理") },
                     supportingContent = { Text("管理已缓存的漫画章节与轻小说分卷") },
@@ -342,6 +340,8 @@ fun ProfileScreen(
                     colors = einkListColors,
                     modifier = Modifier.clickable(onClick = onOpenDownloads),
                 )
+            })
+            add(EinkModule("download_parallel") {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                     Text("下载并发数", style = MaterialTheme.typography.bodyMedium)
                     Text(
@@ -363,6 +363,8 @@ fun ProfileScreen(
                     }
                     Spacer(Modifier.height(6.dp))
                 }
+            })
+            add(EinkModule("tool_network") {
                 ListItem(
                     headlineContent = { Text("网络工具箱") },
                     supportingContent = { Text("当前节点：${settings.apiHost} · ${settings.proxyMode.label}") },
@@ -370,6 +372,8 @@ fun ProfileScreen(
                     colors = einkListColors,
                     modifier = Modifier.clickable(onClick = onOpenNetworkToolbox),
                 )
+            })
+            add(EinkModule("tool_backup") {
                 ListItem(
                     headlineContent = { Text("本地备份与 WebDAV 同步") },
                     supportingContent = { Text("JSON 导入导出 · 坚果云/Alist/Nextcloud 云端合并") },
@@ -377,6 +381,8 @@ fun ProfileScreen(
                     colors = einkListColors,
                     modifier = Modifier.clickable(onClick = onOpenBackup),
                 )
+            })
+            add(EinkModule("tool_history") {
                 ListItem(
                     headlineContent = { Text("阅读历史") },
                     supportingContent = { Text("共 ${history.size} 条 · 清空等操作在二级页完成") },
@@ -384,6 +390,8 @@ fun ProfileScreen(
                     colors = einkListColors,
                     modifier = Modifier.clickable(onClick = onOpenHistory),
                 )
+            })
+            add(EinkModule("tool_stats") {
                 ListItem(
                     headlineContent = { Text("阅读统计") },
                     supportingContent = { Text("漫画/小说分开计时 · 累计时长 · 阅读热力图") },
@@ -391,6 +399,8 @@ fun ProfileScreen(
                     colors = einkListColors,
                     modifier = Modifier.clickable(onClick = onOpenStats),
                 )
+            })
+            add(EinkModule("tool_cache") {
                 ListItem(
                     headlineContent = { Text("缓存与临时文件") },
                     supportingContent = {
@@ -404,40 +414,43 @@ fun ProfileScreen(
                     modifier = Modifier.padding(vertical = 8.dp),
                     color = if (eink) Color.Black else MaterialTheme.colorScheme.outlineVariant,
                 )
-            }
+            })
 
-            // Appearance & T2S settings
-            item(key = "prefs") {
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+            // Appearance & preferences
+            add(EinkModule("prefs_look") {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                     Text("外观与阅读偏好", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            ThemeMode.SYSTEM to "跟随系统",
-                            ThemeMode.LIGHT to "浅色",
-                            ThemeMode.DARK to "深色",
-                        ).forEach { (mode, label) ->
-                            ProfileChip(
-                                selected = settings.themeMode == mode,
-                                onClick = { viewModel.setTheme(mode, settings.dynamicColor) },
-                                label = label,
+                    // 墨水屏固定白底黑字灰阶：配色模式 / 动态取色在墨水屏下没有意义，直接不显示
+                    if (!eink) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                ThemeMode.SYSTEM to "跟随系统",
+                                ThemeMode.LIGHT to "浅色",
+                                ThemeMode.DARK to "深色",
+                            ).forEach { (mode, label) ->
+                                ProfileChip(
+                                    selected = settings.themeMode == mode,
+                                    onClick = { viewModel.setTheme(mode, settings.dynamicColor) },
+                                    label = label,
+                                    eink = eink,
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Material You 动态取色 (Android 12+)")
+                            ProfileSwitch(
+                                checked = settings.dynamicColor,
+                                onCheckedChange = { viewModel.setTheme(settings.themeMode, it) },
                                 eink = eink,
                             )
                         }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Material You 动态取色 (Android 12+)")
-                        ProfileSwitch(
-                            // 墨水屏下动态取色没有意义：禁用并显示关闭；切回普通模式后沿用原设置
-                            checked = if (eink) false else settings.dynamicColor,
-                            onCheckedChange = { viewModel.setTheme(settings.themeMode, it) },
-                            eink = eink,
-                            enabled = !eink,
-                        )
+                    } else {
+                        Spacer(Modifier.height(6.dp))
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -458,63 +471,75 @@ fun ProfileScreen(
                             eink = eink,
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("墨水屏模式")
-                            Text(
-                                "去动画与横幅、黑白高对比、一级界面按钮整页翻页（墨水屏专用包默认开启）",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (eink) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        ProfileSwitch(
-                            checked = settings.einkMode,
-                            onCheckedChange = viewModel::setEinkMode,
-                            eink = eink,
+                }
+            })
+            add(EinkModule("prefs_eink") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("墨水屏模式")
+                        Text(
+                            "去动画与横幅、黑白高对比、一级界面按钮整页翻页（墨水屏专用包默认开启）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (eink) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("全局繁转简（书名 / 简介 / 目录）")
-                        ProfileSwitch(
-                            checked = settings.convertTraditionalToSimplified,
-                            onCheckedChange = { viewModel.setT2S(it, settings.novelConvertT2S) },
-                            eink = eink,
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("轻小说正文自动繁转简")
-                        ProfileSwitch(
-                            checked = settings.novelConvertT2S,
-                            onCheckedChange = { viewModel.setT2S(settings.convertTraditionalToSimplified, it) },
-                            eink = eink,
-                        )
-                    }
+                    ProfileSwitch(
+                        checked = settings.einkMode,
+                        onCheckedChange = viewModel::setEinkMode,
+                        eink = eink,
+                    )
+                }
+            })
+            add(EinkModule("prefs_t2s") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("全局繁转简（书名 / 简介 / 目录）")
+                    ProfileSwitch(
+                        checked = settings.convertTraditionalToSimplified,
+                        onCheckedChange = { viewModel.setT2S(it, settings.novelConvertT2S) },
+                        eink = eink,
+                    )
+                }
+            })
+            add(EinkModule("prefs_novel") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("轻小说正文自动繁转简")
+                    ProfileSwitch(
+                        checked = settings.novelConvertT2S,
+                        onCheckedChange = { viewModel.setT2S(settings.convertTraditionalToSimplified, it) },
+                        eink = eink,
+                    )
                 }
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 8.dp),
                     color = if (eink) Color.Black else MaterialTheme.colorScheme.outlineVariant,
                 )
-            }
+            })
 
             // 版本号：只做展示与点击反馈，检查更新留给后续版本
-            item(key = "version") {
+            add(EinkModule("version") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { versionTapped = true }
-                        .padding(vertical = 18.dp),
+                        .padding(vertical = if (eink) 6.dp else 18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
@@ -529,9 +554,27 @@ fun ProfileScreen(
                         color = if (eink) Color.Black else MaterialTheme.colorScheme.primary,
                     )
                 }
+            })
+        }
+        if (eink) {
+            EinkModulePager(
+                modules = modules,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(0.dp),
+                spacing = 4.dp,
+                // 模块自身已带内边距；末页若只剩版本号小字，可把间距压到 0 并回前一页
+                minSpacing = 0.dp,
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                items(modules, key = { it.key }) { module -> module.content() }
             }
-
-            item { Spacer(Modifier.height(24.dp)) }
         }
     }
 

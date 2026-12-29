@@ -2,6 +2,7 @@ package com.purecopy.reader.feature.profile
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,7 +50,10 @@ import com.purecopy.reader.core.datastore.AppPreferencesRepository
 import com.purecopy.reader.core.storage.TempCleanupSummary
 import com.purecopy.reader.core.storage.TempStorageJanitor
 import com.purecopy.reader.core.storage.TempStorageReport
+import com.purecopy.reader.core.ui.EinkModule
+import com.purecopy.reader.core.ui.EinkModulePager
 import com.purecopy.reader.core.ui.LocalAppSnackbar
+import com.purecopy.reader.core.ui.LocalEinkMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -183,6 +187,7 @@ fun DetailCacheSettingsScreen(
     var showClearConfirm by remember { mutableStateOf(false) }
     var showClearTempConfirm by remember { mutableStateOf(false) }
     var showClearPreMergeConfirm by remember { mutableStateOf(false) }
+    val eink = LocalEinkMode.current
 
     DisposableEffect(Unit) {
         viewModel.startMonitoring()
@@ -208,161 +213,193 @@ fun DetailCacheSettingsScreen(
             )
         },
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Rounded.Memory,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(Modifier.width(8.dp))
+        val modules: List<EinkModule> = buildList {
+            add(EinkModule("cache_summary") {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Rounded.Memory,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "已缓存 ${stats.count} / ${stats.limit} 部",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
                         Text(
-                            "已缓存 ${stats.count} / ${stats.limit} 部",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "已占用 ${formatCacheBytes(stats.approxBytes)} / ${formatCacheBytes(stats.diskLimitBytes)}（存于应用缓存目录）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (stats.titles.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            stats.titles.joinToString("、"),
+                            "已占用 ${formatCacheBytes(stats.approxBytes)} / ${formatCacheBytes(stats.diskLimitBytes)}（存于应用缓存目录）",
                             style = MaterialTheme.typography.bodySmall,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (stats.titles.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                stats.titles.joinToString("、"),
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
-            }
-
-            Text(
-                "缓存上限",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                "超限时按「最近打开时间 + 实际阅读时长」从低到高自动清理。" +
-                    "单次阅读不足 30 秒算「找书」，只刷新时间、不占权重，需要腾地方时优先清掉。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Slider(
-                value = stats.limit.toFloat(),
-                onValueChange = { viewModel.setLimit(it.roundToInt()) },
-                valueRange = DetailCache.MIN_LIMIT.toFloat()..DetailCache.MAX_LIMIT.toFloat(),
-                steps = DetailCache.MAX_LIMIT - DetailCache.MIN_LIMIT - 1,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("${DetailCache.MIN_LIMIT} 部", style = MaterialTheme.typography.labelSmall)
-                Text("${DetailCache.MAX_LIMIT} 部", style = MaterialTheme.typography.labelSmall)
-            }
-
-            OutlinedButton(
-                onClick = { showClearConfirm = true },
-                enabled = stats.count > 0,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(Icons.Rounded.DeleteSweep, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("一键清除缓存")
-            }
-            Text(
-                "缓存落盘保存，冷启动后可直接复用；清除只删这份缓存，不影响书架、阅读进度和已下载内容。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "临时文件清理",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                "待清理临时文件：${formatCacheBytes(tempReport.junk.bytes)}（${tempReport.junk.files} 个文件）",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp)) {
+            })
+            add(EinkModule("cache_limit") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        "导出临时残留：${formatCacheBytes(tempReport.exportTemp.bytes)}" +
-                            "（${tempReport.exportTemp.entries} 项）",
-                        style = MaterialTheme.typography.bodySmall,
+                        "缓存上限",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "详情/备份写入临时文件：${formatCacheBytes(tempReport.detailWrites.bytes + tempReport.backupWrites.bytes)}" +
-                            "（${tempReport.detailWrites.files + tempReport.backupWrites.files} 个）",
+                        "超限时按「最近打开时间 + 实际阅读时长」从低到高自动清理。" +
+                            "单次阅读不足 30 秒算「找书」，只刷新时间、不占权重，需要腾地方时优先清掉。",
                         style = MaterialTheme.typography.bodySmall,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "包括进程中断遗留的导出成品/EPUB 暂存，以及缓存/备份写盘中断残留的 .tmp；" +
-                            "正在导出或等待选择保存位置的目录受保护，不会误删。",
-                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Slider(
+                        value = stats.limit.toFloat(),
+                        onValueChange = { viewModel.setLimit(it.roundToInt()) },
+                        valueRange = DetailCache.MIN_LIMIT.toFloat()..DetailCache.MAX_LIMIT.toFloat(),
+                        steps = DetailCache.MAX_LIMIT - DetailCache.MIN_LIMIT - 1,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("${DetailCache.MIN_LIMIT} 部", style = MaterialTheme.typography.labelSmall)
+                        Text("${DetailCache.MAX_LIMIT} 部", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            })
+            add(EinkModule("cache_clear") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(
-                        onClick = { showClearTempConfirm = true },
-                        enabled = tempReport.junk.entries > 0,
+                        onClick = { showClearConfirm = true },
+                        enabled = stats.count > 0,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Icon(Icons.Rounded.DeleteSweep, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("清理临时文件")
+                        Text("一键清除缓存")
                     }
-                }
-            }
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        "导入前回滚快照：${formatCacheBytes(tempReport.preMergeSnapshots.bytes)}" +
-                            "（${tempReport.preMergeSnapshots.files} 份）",
+                        "缓存落盘保存，冷启动后可直接复用；清除只删这份缓存，不影响书架、阅读进度和已下载内容。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            })
+            add(EinkModule("temp_header") {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "临时文件清理",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "待清理临时文件：${formatCacheBytes(tempReport.junk.bytes)}（${tempReport.junk.files} 个文件）",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "每次合并导入前自动保留的恢复点，最多 7 份；清空后将无法回滚之前的合并导入。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = { showClearPreMergeConfirm = true },
-                        enabled = tempReport.preMergeSnapshots.files > 0,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Rounded.DeleteSweep, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("清空回滚快照")
+                }
+            })
+            add(EinkModule("temp_export") {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            "导出临时残留：${formatCacheBytes(tempReport.exportTemp.bytes)}" +
+                                "（${tempReport.exportTemp.entries} 项）",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            "详情/备份写入临时文件：${formatCacheBytes(tempReport.detailWrites.bytes + tempReport.backupWrites.bytes)}" +
+                                "（${tempReport.detailWrites.files + tempReport.backupWrites.files} 个）",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "包括进程中断遗留的导出成品/EPUB 暂存，以及缓存/备份写盘中断残留的 .tmp；" +
+                                "正在导出或等待选择保存位置的目录受保护，不会误删。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = { showClearTempConfirm = true },
+                            enabled = tempReport.junk.entries > 0,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.DeleteSweep, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("清理临时文件")
+                        }
                     }
                 }
-            }
-            Text(
-                "合计可手动清理：${formatCacheBytes(tempReport.totalBytes)}（${tempReport.totalFiles} 个文件）",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            })
+            add(EinkModule("temp_premerge") {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            "导入前回滚快照：${formatCacheBytes(tempReport.preMergeSnapshots.bytes)}" +
+                                "（${tempReport.preMergeSnapshots.files} 份）",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "每次合并导入前自动保留的恢复点，最多 7 份；清空后将无法回滚之前的合并导入。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = { showClearPreMergeConfirm = true },
+                            enabled = tempReport.preMergeSnapshots.files > 0,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.DeleteSweep, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("清空回滚快照")
+                        }
+                    }
+                }
+            })
+            add(EinkModule("temp_total") {
+                Text(
+                    "合计可手动清理：${formatCacheBytes(tempReport.totalBytes)}（${tempReport.totalFiles} 个文件）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            })
+        }
+        if (eink) {
+            EinkModulePager(
+                modules = modules,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(16.dp),
+                spacing = 14.dp,
             )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                modules.forEach { module ->
+                    androidx.compose.runtime.key(module.key) { module.content() }
+                }
+            }
         }
     }
 
